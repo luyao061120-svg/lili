@@ -90,6 +90,11 @@ class Database:
                 category TEXT NOT NULL,
                 content TEXT NOT NULL,
                 amount REAL,
+                location TEXT DEFAULT '',
+                person TEXT DEFAULT '',
+                cause TEXT DEFAULT '',
+                process TEXT DEFAULT '',
+                result TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS mood_corrections (
@@ -101,7 +106,15 @@ class Database:
             );
             """
         )
+        self._migrate_life_logs()
         self.conn.commit()
+
+    def _migrate_life_logs(self) -> None:
+        """给旧数据库补上生活流水的结构化字段。"""
+        existing = {r["name"] for r in self.conn.execute("PRAGMA table_info(life_logs)").fetchall()}
+        for column in ["location", "person", "cause", "process", "result"]:
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE life_logs ADD COLUMN {column} TEXT DEFAULT ''")
 
     # ---------- 初始化与示例数据 ----------
     def is_empty(self) -> bool:
@@ -369,10 +382,28 @@ class Database:
         category: str,
         content: str,
         amount: float | None = None,
+        location: str = "",
+        person: str = "",
+        cause: str = "",
+        process: str = "",
+        result: str = "",
     ) -> int:
         cur = self.conn.execute(
-            "INSERT INTO life_logs(date, time, category, content, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (day, time_str, category, content, amount, _now_iso()),
+            "INSERT INTO life_logs(date, time, category, content, amount, location, person, cause, process, result, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                day,
+                time_str,
+                category,
+                content,
+                amount,
+                location,
+                person,
+                cause,
+                process,
+                result,
+                _now_iso(),
+            ),
         )
         self.conn.commit()
         return int(cur.lastrowid)

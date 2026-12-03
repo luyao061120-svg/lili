@@ -336,6 +336,43 @@ with tab_today:
         st.caption("情绪分类是概率判断，不是心理诊断。")
 
     st.divider()
+    st.subheader("快捷记生活流水")
+    with st.container(border=True):
+        qnow = datetime.now().strftime("%H:%M")
+        st.caption(f"一键记下当前时间（{qnow}），记录到 {day}；详细内容可以到“生活流水”页补。")
+        q1, q2, q3 = st.columns(3)
+        if q1.button("起床了", key="quick_wake"):
+            db.add_life_log(day, qnow, "wake", f"{qnow} 起床")
+            st.rerun()
+        if q2.button("吃饭了", key="quick_meal"):
+            db.add_life_log(day, qnow, "meal", "吃饭")
+            st.rerun()
+        if q3.button("准备睡了", key="quick_sleep"):
+            db.add_life_log(day, qnow, "sleep", f"{qnow} 准备睡觉")
+            st.rerun()
+        with st.form("quick_spend_form", clear_on_submit=True):
+            s1, s2, s3 = st.columns([3, 1, 1])
+            spend_note = s1.text_input(
+                "花费说明", placeholder="例：午饭牛肉面", label_visibility="collapsed"
+            )
+            spend_amount = s2.number_input(
+                "金额", min_value=0.0, step=1.0, format="%.2f", label_visibility="collapsed"
+            )
+            spend_submit = s3.form_submit_button("记花费")
+            if spend_submit:
+                if spend_amount <= 0:
+                    st.error("金额需要大于 0。")
+                else:
+                    db.add_life_log(
+                        day,
+                        qnow,
+                        "spend",
+                        spend_note.strip() or "花费",
+                        spend_amount,
+                    )
+                    st.rerun()
+
+    st.divider()
     st.subheader("今日时间线")
     rows = timeline(plan, events)
     if not rows:
@@ -438,6 +475,12 @@ with tab_life:
             format="%.2f",
             key="life_amount",
         )
+        with st.expander("补充细节（可选：地点 / 人物 / 起因 / 经过 / 结果）"):
+            life_location = st.text_input("地点", placeholder="例：食堂、图书馆、宿舍", key="life_location")
+            life_person = st.text_input("人物", placeholder="例：室友、同学、一个人", key="life_person")
+            life_cause = st.text_input("起因", placeholder="例：临时通知要交材料", key="life_cause")
+            life_process = st.text_input("经过", placeholder="例：先找模板，再改了两版", key="life_process")
+            life_result = st.text_input("结果", placeholder="例：发过去了，等回复", key="life_result")
         life_submit = st.form_submit_button("记一笔")
     if life_submit:
         if not life_content.strip():
@@ -449,6 +492,11 @@ with tab_life:
                 life_category,
                 life_content.strip(),
                 life_amount if life_amount > 0 else None,
+                location=life_location.strip(),
+                person=life_person.strip(),
+                cause=life_cause.strip(),
+                process=life_process.strip(),
+                result=life_result.strip(),
             )
             st.success(f"已记录到 {day}。")
             st.rerun()
@@ -471,6 +519,19 @@ with tab_life:
             cols[0].markdown(f"**{log['time']}**")
             cols[1].markdown(LIFE_CATEGORIES.get(log["category"], log["category"]))
             cols[2].markdown(log["content"])
+            detail_text = " · ".join(
+                f"{label}：{log.get(key)}"
+                for key, label in [
+                    ("location", "地点"),
+                    ("person", "人物"),
+                    ("cause", "起因"),
+                    ("process", "经过"),
+                    ("result", "结果"),
+                ]
+                if (log.get(key) or "").strip()
+            )
+            if detail_text:
+                cols[2].caption(detail_text)
             amount_text = f"¥{float(log['amount']):.2f}" if log.get("amount") else ""
             cols[3].caption(amount_text)
             if cols[4].button("删除", key=f"life_del_{log['id']}"):

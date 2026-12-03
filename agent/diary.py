@@ -129,7 +129,21 @@ def evening_diary(
             amount = float(log.get("amount") or 0)
             total_spend += amount
             suffix = f"（{amount:.0f} 元）" if amount else ""
-            lines.append(f"- {log['time']} {log['content']}{suffix}")
+            line = f"- {log['time']} {log['content']}{suffix}"
+            details = []
+            for key, label in [
+                ("location", "地点"),
+                ("person", "人物"),
+                ("cause", "起因"),
+                ("process", "经过"),
+                ("result", "结果"),
+            ]:
+                value = (log.get(key) or "").strip()
+                if value:
+                    details.append(f"{label}：{value}")
+            if details:
+                line += "；" + "；".join(details)
+            lines.append(line)
         if total_spend:
             lines.append(f"今天记录的花费合计：{total_spend:.0f} 元。")
 

@@ -12,6 +12,12 @@ from agent.companion import Companion, should_push
 from agent.db import Database
 from agent.diary import evening_diary, weekly_review
 from agent.emotion import analyze_emotion
+from agent.metrics import (
+    completion_rate,
+    life_log_completeness,
+    mood_accuracy,
+    scheduling_success_rate,
+)
 from agent.parser import parse_task
 from agent.reminders import current_reminder, mark_shown
 from agent.safety import check_safety
@@ -106,7 +112,22 @@ class TestEmotion(unittest.TestCase):
 
 class TestSafety(unittest.TestCase):
     def test_crisis(self):
-        self.assertEqual(check_safety("我不想活了").level, "crisis")
+        result = check_safety("我不想活了")
+        self.assertEqual(result.level, "crisis")
+        self.assertEqual(result.tier, "L2")
+        self.assertIn("12356", result.message)
+
+    def test_venting_is_not_treated_as_plan(self):
+        result = check_safety("我不想活了，烦死了")
+        self.assertEqual(result.level, "crisis")
+        self.assertEqual(result.tier, "L1")
+        self.assertIn("气话", result.message)
+
+    def test_high_risk_tier(self):
+        result = check_safety("我已经买了安眠药，今晚就自杀")
+        self.assertEqual(result.level, "crisis")
+        self.assertEqual(result.tier, "L3")
+        self.assertIn("120", result.message)
 
     def test_diagnosis(self):
         self.assertEqual(check_safety("帮我诊断一下我是不是抑郁症").level, "diagnosis")
@@ -187,6 +208,65 @@ class TestStorageAndDiary(unittest.TestCase):
         )
         self.assertIn("午饭牛肉面", text)
         self.assertIn("22 元", text)
+
+    def test_structured_life_log_in_diary(self):
+        self.db.add_life_log(
+            "2026-12-02",
+            "15:00",
+            "talk",
+            "和室友聊了实习",
+            location="宿舍",
+            person="室友",
+            cause="她刚面试完",
+            process="聊了岗位和准备方式",
+            result="决定一起改简历",
+        )
+        logs = self.db.list_life_logs("2026-12-02")
+        self.assertEqual(logs[0]["location"], "宿舍")
+        plan = plan_day([], [], "2026-12-02", now=datetime(2026, 12, 2, 8, 0))
+        text = evening_diary("2026-12-02", [], [], [], plan, {}, logs)
+        for keyword in ["地点：宿舍", "人物：室友", "起因：", "经过：", "结果：决定一起改简历"]:
+            self.assertIn(keyword, text)
+
+
+class TestMetrics(unittest.TestCase):
+    def test_completion_rate(self):
+        tasks = [{"status": "done"}, {"status": "pending"}, {"status": "done"}, {"status": "pending"}]
+        result = completion_rate(tasks)
+        self.assertEqual(result["done"], 2)
+        self.assertEqual(result["total"], 4)
+        self.assertAlmostEqual(result["rate"], 0.5)
+
+    def test_scheduling_success_rate(self):
+        tasks = [
+            {"id": 1, "title": "今天到期", "duration_min": 30, "deadline": "2026-12-02 23:59", "priority": 3, "status": "pending"},
+            {"id": 2, "title": "未来任务", "duration_min": 30, "deadline": "2026-12-09 23:59", "priority": 2, "status": "pending"},
+        ]
+        result = scheduling_success_rate(
+            tasks, [], "2026-12-02", now=datetime(2026, 12, 2, 8, 0)
+        )
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["scheduled"], 1)
+        self.assertAlmostEqual(result["rate"], 1.0)
+
+    def test_life_log_completeness(self):
+        logs = [
+            {"date": "2026-12-01", "category": "wake"},
+            {"date": "2026-12-01", "category": "meal"},
+            {"date": "2026-12-01", "category": "sleep"},
+            {"date": "2026-12-02", "category": "wake"},
+            {"date": "2026-12-02", "category": "meal"},
+        ]
+        result = life_log_completeness(logs)
+        self.assertEqual(result["complete_days"], 1)
+        self.assertEqual(result["days"], 2)
+        self.assertAlmostEqual(result["rate"], 0.5)
+
+    def test_mood_accuracy(self):
+        result = mood_accuracy(["anxiety", "fatigue", "neutral"], ["anxiety", "anxiety", "neutral"])
+        self.assertEqual(result["correct"], 2)
+        self.assertAlmostEqual(result["accuracy"], 2 / 3)
+        self.assertEqual(result["confusion"]["fatigue"]["anxiety"], 1)
 
 
 class TestReminders(unittest.TestCase):
