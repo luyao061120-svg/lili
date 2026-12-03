@@ -1,0 +1,873 @@
+import json
+import os
+from datetime import date, datetime, time, timedelta
+
+import extra_streamlit_components as stx
+import pandas as pd
+import streamlit as st
+
+from agent.auth import AuthError, AuthManager
+from agent.companion import EMPATHY, Companion
+from agent.config import (
+    EMOTION_LABELS,
+    PRIORITY_LABELS,
+    STATUS_LABELS,
+)
+from agent.db import Database
+from agent.diary import MOOD_VALENCE, evening_diary, morning_briefing, weekly_review
+from agent.emotion import analyze_emotion
+from agent.llm import LLMClient
+from agent.parser import parse_task
+from agent.reminders import current_reminder, mark_shown, reminder_times
+from agent.safety import SAFETY_DISCLAIMER, check_safety
+from agent.scheduler import plan_day, timeline, window_from_memories
+
+st.set_page_config(page_title="心智日程陪伴智能体", layout="wide")
+
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 2rem; }
+      [data-testid="stMetricValue"] { font-size: 1.5rem; }
+      .soft-card { border: 1px solid #e6e6e6; border-radius: 14px; padding: 16px 18px; background: #fafafa; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+AI_USAGE_TEMPLATE = """一、使用的 AI 工具
+工具名称：Trae（DeepSeek-V4.1-Flash）/ 可选 DeepSeek API
+使用时间：2026 年 12 月
+使用环节：项目骨架、排程算法初稿、情绪词典与朴素贝叶斯基线、界面初稿、测试用例初稿、报告初稿
+
+二、AI 生成内容的范围
+1. Python 代码与 Streamlit 界面初稿；
+2. 情绪分类的词典与种子语料初稿；
+3. 10 条测试用例初稿；
+4. 设计说明书初稿与图表建议。
+
+三、本人核验与重构
+1. 逐条运行测试，核对实际输出与预期；
+2. 对排程冲突、情绪误判、安全转介话术逐项人工检查并修改；
+3. 报告中的结论、数据与截图均来自本人实际运行；
+4. 对 AI 输出中不准确、不可运行或不符合课程要求的内容进行了删除与重写。
+
+四、未使用 AI 的环节
+选题确认、真实使用记录、界面截图、演示视频录制、最终报告定稿与签名。
+
+五、诚信声明
+本人已阅读并遵守课程关于 AI 使用的学术诚信规定，知悉未做 AI 使用说明者相应维度记 0 分。"""
+
+
+@st.cache_resource
+def get_auth() -> AuthManager:
+    return AuthManager()
+
+
+@st.cache_resource
+def get_user_db(user_id: int, path: str) -> Database:
+    db = Database(path)
+    if db.is_empty():
+        db.seed_demo(date.today())
+    return db
+
+
+def server_api_key() -> str:
+    key = os.getenv("DEEPSEEK_API_KEY", "")
+    if key:
+        return key
+    try:
+        return st.secrets.get("DEEPSEEK_API_KEY", "")
+    except Exception:
+        return ""
+
+
+def reset_chat_state() -> None:
+    st.session_state.chat_history = []
+    st.session_state.parsed = None
+    st.session_state.review_text = ""
+    st.session_state.quick_mood_reply = ""
+
+
+def show_text(text: str) -> None:
+    st.markdown((text or "").replace("\n", "  \n"))
+
+
+def today_task_list(tasks: list[dict], plan: dict, day: str) -> list[dict]:
+    ids = {a["task_id"] for a in plan.get("assignments", [])}
+    items = [t for t in tasks if t["id"] in ids or (t.get("deadline") or "").startswith(day)]
+    seen, result = set(), []
+    for t in items:
+        if t["id"] not in seen:
+            seen.add(t["id"])
+            result.append(t)
+    return result
+
+
+def add_and_schedule(
+    db: Database, parsed, day: str, day_start: str = "07:00", day_end: str = "23:30"
+) -> tuple[int, dict]:
+    task_id = db.add_task(
+        title=parsed.title,
+        duration_min=parsed.duration_min,
+        deadline=parsed.deadline,
+        priority=parsed.priority,
+    )
+    tasks = db.list_tasks()
+    events = db.list_fixed_events(day)
+    plan = plan_day(tasks, events, day, day_start=day_start, day_end=day_end)
+    for a in plan["assignments"]:
+        db.update_task_schedule(a["task_id"], a["start"], a["end"])
+    return task_id, plan
+
+
+def save_plan(db: Database, plan: dict) -> None:
+    for a in plan.get("assignments", []):
+        db.update_task_schedule(a["task_id"], a["start"], a["end"])
+
+
+auth = get_auth()
+cookie_manager = stx.CookieManager(key="cookie_manager")
+
+for key, value in {
+    "chat_history": [],
+    "parsed": None,
+    "review_text": "",
+    "quick_mood_reply": "",
+    "user": None,
+    "session_token": None,
+    "personal_api_key": "",
+}.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+# ---------- 登录态 ----------
+if st.session_state.user is None and st.session_state.session_token:
+    cached = auth.get_user_by_token(st.session_state.session_token)
+    if cached:
+        st.session_state.user = cached
+    else:
+        st.session_state.session_token = None
+
+if st.session_state.user is None:
+    try:
+        cookie_token = cookie_manager.get(cookie="session_token")
+    except Exception:
+        cookie_token = None
+    if cookie_token:
+        cached = auth.get_user_by_token(cookie_token)
+        if cached:
+            st.session_state.user = cached
+            st.session_state.session_token = cookie_token
+            st.rerun()
+
+if st.session_state.user is None:
+    st.title("心智日程陪伴智能体")
+    st.caption("一人一个账号，每个账号独立数据库。没有账号可以先注册。")
+
+    login_tab, register_tab = st.tabs(["登录", "注册"])
+    with login_tab:
+        with st.form("login_form"):
+            login_username = st.text_input("用户名")
+            login_password = st.text_input("密码", type="password")
+            login_submit = st.form_submit_button("登录")
+        if login_submit:
+            try:
+                user, token = auth.login(login_username, login_password)
+                st.session_state.user = user
+                st.session_state.session_token = token
+                cookie_manager.set(
+                    "session_token",
+                    token,
+                    expires_at=datetime.now() + timedelta(days=30),
+                )
+                reset_chat_state()
+                st.rerun()
+            except AuthError as exc:
+                st.error(str(exc))
+
+    with register_tab:
+        with st.form("register_form"):
+            reg_username = st.text_input("用户名（2-20 位中文/字母/数字/下划线）")
+            reg_display = st.text_input("怎么称呼你")
+            reg_password = st.text_input("密码（至少 8 位）", type="password")
+            reg_confirm = st.text_input("确认密码", type="password")
+            reg_submit = st.form_submit_button("创建账号")
+        if reg_submit:
+            if reg_password != reg_confirm:
+                st.error("两次输入的密码不一致。")
+            else:
+                try:
+                    auth.register(reg_username, reg_password, reg_display)
+                    user, token = auth.login(reg_username, reg_password)
+                    st.session_state.user = user
+                    st.session_state.session_token = token
+                    cookie_manager.set(
+                        "session_token",
+                        token,
+                        expires_at=datetime.now() + timedelta(days=30),
+                    )
+                    reset_chat_state()
+                    st.rerun()
+                except AuthError as exc:
+                    st.error(str(exc))
+
+    st.divider()
+    st.caption(
+        "隐私说明：每个账号使用独立数据库，数据默认只保存在本机；"
+        "公开部署时请使用匿名账号，不要在对话或生活流水中填写真实姓名、住址、身份证号等敏感信息。"
+    )
+    st.stop()
+
+user = st.session_state.user
+db = get_user_db(user["id"], str(auth.db_path_for(user)))
+
+# ---------------- 侧边栏 ----------------
+st.sidebar.title("心智日程陪伴智能体")
+st.sidebar.caption("《人工智能原理与应用》课程大作业 · 选题五")
+st.sidebar.caption(f"账号：{user['username']} · {user['display_name']}")
+selected_date = st.sidebar.date_input("查看日期", value=date.today())
+selected_date = selected_date or date.today()
+day = selected_date.isoformat()
+
+name = user["display_name"]
+server_key = server_api_key()
+personal_key = st.session_state.get("personal_api_key", "")
+llm = LLMClient(personal_key or server_key)
+if llm.available:
+    source = "个人 Key" if personal_key else "服务端 Key"
+    st.sidebar.success(f"API 已连接（{source}）")
+else:
+    st.sidebar.info("离线模式：规则 + 本地情绪分类器，数据不出本机")
+
+st.sidebar.divider()
+if st.sidebar.button("重置并载入示例数据"):
+    db.reset_and_seed(selected_date)
+    reset_chat_state()
+    st.rerun()
+if st.sidebar.button("退出登录"):
+    auth.logout(st.session_state.get("session_token"))
+    try:
+        cookie_manager.delete("session_token")
+    except Exception:
+        pass
+    st.session_state.user = None
+    st.session_state.session_token = None
+    st.session_state.personal_api_key = ""
+    reset_chat_state()
+    st.rerun()
+st.sidebar.caption(
+    "隐私：每个账号独立数据库 data/users/user_<id>.db；"
+    "API 模式下对话文本会发送给模型服务商。"
+)
+
+# ---------------- 数据 ----------------
+tasks = db.list_tasks()
+events = db.list_fixed_events(day)
+moods_today = db.list_moods(day)
+checkins_today = db.list_checkins(day)
+memories = db.all_memories()
+commitments = db.list_commitments()
+window_start, window_end = window_from_memories(memories)
+plan = plan_day(tasks, events, day, day_start=window_start, day_end=window_end)
+today_tasks = today_task_list(tasks, plan, day)
+done_today = sum(1 for t in today_tasks if t["status"] == "done")
+completion = (done_today / len(today_tasks)) if today_tasks else 0.0
+
+st.title("心智日程陪伴智能体")
+st.caption("把任务、情绪、复盘放在同一个地方：先安排，再执行，晚上如实记录。")
+
+tab_today, tab_life, tab_tasks, tab_mood, tab_diary, tab_review, tab_settings = st.tabs(
+    ["今日", "生活流水", "任务与日程", "情绪陪伴", "晚间日记", "周复盘", "设置与说明"]
+)
+
+# ---------------- 今日 ----------------
+with tab_today:
+    if selected_date == date.today():
+        reminder = current_reminder(datetime.now(), memories)
+        if reminder:
+            with st.container(border=True):
+                rcol1, rcol2 = st.columns([5, 1])
+                rcol1.info(f"站内提醒 · {reminder['time']}\n\n{reminder['text']}")
+                if rcol2.button("知道了", key=f"ack_{reminder['key']}"):
+                    mark_shown(db, reminder)
+                    st.rerun()
+
+    st.subheader("和它说一句")
+    with st.container(border=True):
+        st.caption("不用找菜单，直接在这里说。比如：“今天特别累，但论文推进了一点”或“提醒我明天18点前发周报”。")
+        with st.form("today_chat_form", clear_on_submit=True):
+            today_prompt = st.text_input(
+                "对话输入",
+                placeholder="今天想对它说什么？",
+                label_visibility="collapsed",
+            )
+            sent = st.form_submit_button("发送")
+        if sent and today_prompt.strip():
+            companion = Companion(db, llm)
+            result = companion.respond(today_prompt, day, name)
+            st.session_state.chat_history.append({"role": "user", "content": today_prompt})
+            st.session_state.chat_history.append(
+                {"role": "assistant", "content": result["text"], "type": result["type"]}
+            )
+            if result["type"] in ("crisis", "diagnosis"):
+                st.error(result["text"])
+            else:
+                st.info(result["text"])
+            st.caption("这段对话也会同步到“情绪陪伴”页。")
+
+    left, right = st.columns([2, 1])
+    with left:
+        st.subheader(f"{selected_date} · 今日简报")
+        briefing = morning_briefing(
+            day, tasks, plan, moods_today, memories, commitments, name
+        )
+        with st.container(border=True):
+            show_text(briefing)
+    with right:
+        st.subheader("今天的状态")
+        c1, c2 = st.columns(2)
+        c1.metric("今日任务", len(today_tasks))
+        c2.metric("已完成", done_today)
+        c3, c4 = st.columns(2)
+        c3.metric("完成率", f"{completion:.0%}")
+        mood_label = EMOTION_LABELS.get(moods_today[-1]["label"], "未记录") if moods_today else "未记录"
+        c4.metric("最近心情", mood_label)
+        st.caption("情绪分类是概率判断，不是心理诊断。")
+
+    st.divider()
+    st.subheader("今日时间线")
+    rows = timeline(plan, events)
+    if not rows:
+        st.info("今天还没有固定日程或已排入的任务。可以在“任务与日程”里生成日程。")
+    for row in rows:
+        with st.container(border=True):
+            cols = st.columns([1.2, 4, 1.2])
+            cols[0].markdown(f"**{row['start'][11:]}–{row['end'][11:]}**")
+            loc = f" · {row['location']}" if row.get("location") else ""
+            cols[1].markdown(f"**{row['title']}**  \n{row['kind']}{loc}")
+            if row["kind"] == "任务":
+                task = next((t for t in tasks if t["id"] == row["task_id"]), None)
+                if task and task["status"] == "done":
+                    cols[2].success("已完成")
+                else:
+                    if cols[2].button("标记完成", key=f"today_done_{row['task_id']}_{day}"):
+                        db.update_task_status(row["task_id"], "done")
+                        db.add_checkin(row["task_id"], day, "done", note="今日页快捷打卡")
+                        st.rerun()
+
+    st.divider()
+    st.subheader("快速记一件事")
+    quick = st.text_area(
+        "用一句话说，我来解析时间、时长和优先级",
+        placeholder="例：下周三前把报销材料准备好，大概1小时，重要",
+        key="quick_text",
+    )
+    qcol1, qcol2 = st.columns([1, 1])
+    if qcol1.button("解析这句话", key="quick_parse"):
+        st.session_state.parsed = parse_task(quick)
+    if st.session_state.parsed:
+        p = st.session_state.parsed
+        st.info(
+            f"任务：{p.title}｜时长：{p.duration_min} 分钟｜"
+            f"截止：{p.deadline or '待确认'}｜优先级：{PRIORITY_LABELS[p.priority]}"
+        )
+        if p.needs_clarification:
+            st.warning(p.question)
+        if qcol2.button("确认添加", key="quick_confirm"):
+            if p.needs_clarification and not p.deadline:
+                st.error("请先补充一个明确的截止时间，再添加。可以改写为“明天18点前……”")
+            else:
+                _, new_plan = add_and_schedule(db, p, day, window_start, window_end)
+                st.session_state.parsed = None
+                st.success(f"已加入：“{p.title}”")
+                st.rerun()
+
+    st.divider()
+    st.subheader("现在的心情")
+    quick_mood = st.text_input("一句话记录，例如：有点焦虑，但还能撑住", key="quick_mood_text")
+    if st.button("记录并回应", key="quick_mood_btn") and quick_mood.strip():
+        result = analyze_emotion(quick_mood)
+        db.add_mood(day, datetime.now().strftime("%H:%M"), quick_mood, result.label, result.confidence, "quick")
+        safety = check_safety(quick_mood)
+        if safety.level != "none":
+            st.error(safety.message)
+        else:
+            st.success(f"识别为：{result.label_zh}（置信度 {result.confidence:.2f}）")
+            st.write(EMPATHY.get(result.label, EMPATHY["neutral"]))
+
+# ---------------- 生活流水 ----------------
+LIFE_CATEGORIES = {
+    "wake": "起床",
+    "meal": "三餐",
+    "sleep": "睡觉",
+    "spend": "花费",
+    "talk": "关键话",
+    "other": "其他",
+}
+
+with tab_life:
+    st.subheader("生活流水")
+    st.caption(
+        "只记你自己的起床、三餐、睡觉、花费和关键话。"
+        "记录会进入晚间日记；不想写长日记时，记几笔流水就够了。"
+    )
+
+    with st.form("life_log_form", clear_on_submit=True):
+        lcol1, lcol2 = st.columns(2)
+        life_category = lcol1.selectbox(
+            "类别",
+            options=list(LIFE_CATEGORIES.keys()),
+            format_func=lambda k: LIFE_CATEGORIES[k],
+            key="life_category",
+        )
+        life_time = lcol2.time_input(
+            "时间",
+            value=datetime.now().time().replace(second=0, microsecond=0),
+            key="life_time",
+        )
+        life_content = st.text_input(
+            "内容",
+            placeholder="例：07:20 起床 / 午饭吃了牛肉面 / 和室友聊了实习 / 买咖啡 18 元",
+            key="life_content",
+        )
+        life_amount = st.number_input(
+            "金额（元，只有花费需要填）",
+            min_value=0.0,
+            step=1.0,
+            format="%.2f",
+            key="life_amount",
+        )
+        life_submit = st.form_submit_button("记一笔")
+    if life_submit:
+        if not life_content.strip():
+            st.error("内容不能为空。")
+        else:
+            db.add_life_log(
+                day,
+                life_time.strftime("%H:%M"),
+                life_category,
+                life_content.strip(),
+                life_amount if life_amount > 0 else None,
+            )
+            st.success(f"已记录到 {day}。")
+            st.rerun()
+    st.caption(f"记录日期：{day}（可在左侧切换）")
+
+    life_stats = db.get_life_stats(day)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("起床", life_stats["wake"] or "未记")
+    m2.metric("三餐", f"{life_stats['meals']} 餐")
+    m3.metric("今日花费", f"¥{life_stats['spend']:.2f}")
+    m4.metric("睡觉", life_stats["sleep"] or "未记")
+
+    st.markdown("**当天流水**")
+    life_logs_today = db.list_life_logs(day)
+    if not life_logs_today:
+        st.info("今天还没有记录。起床、吃饭、花销都可以各记一笔。")
+    for log in life_logs_today:
+        with st.container(border=True):
+            cols = st.columns([1, 1.1, 3.2, 1.1, 0.8])
+            cols[0].markdown(f"**{log['time']}**")
+            cols[1].markdown(LIFE_CATEGORIES.get(log["category"], log["category"]))
+            cols[2].markdown(log["content"])
+            amount_text = f"¥{float(log['amount']):.2f}" if log.get("amount") else ""
+            cols[3].caption(amount_text)
+            if cols[4].button("删除", key=f"life_del_{log['id']}"):
+                db.delete_life_log(log["id"])
+                st.rerun()
+
+    st.divider()
+    st.markdown("**近 7 天花费**")
+    life_7 = db.list_life_logs(days=7)
+    spend_rows = [
+        {"date": x["date"], "amount": float(x["amount"] or 0)}
+        for x in life_7
+        if float(x["amount"] or 0) > 0
+    ]
+    if not spend_rows:
+        st.info("近 7 天还没有花费记录。")
+    else:
+        sdf = pd.DataFrame(spend_rows).groupby("date", as_index=False)["amount"].sum()
+        st.bar_chart(sdf.set_index("date")["amount"])
+        st.caption(f"近 7 天合计：¥{sdf['amount'].sum():.2f}")
+
+    talk_logs = [x for x in life_7 if x["category"] == "talk"]
+    sleep_logs = [x for x in life_7 if x["category"] == "sleep"]
+    st.markdown("**近 7 天关键话与睡眠**")
+    if not talk_logs and not sleep_logs:
+        st.info("还没有关键话或睡觉记录。")
+    if talk_logs:
+        st.markdown("*关键话*")
+        for x in talk_logs[-5:]:
+            st.write(f"- {x['date']} {x['time']}：{x['content']}")
+    if sleep_logs:
+        st.markdown("*睡觉*")
+        for x in sleep_logs[-5:]:
+            st.write(f"- {x['date']} {x['time']}：{x['content']}")
+
+# ---------------- 任务与日程 ----------------
+with tab_tasks:
+    st.subheader("任务与日程")
+    st.caption("排程规则：固定日程 + 睡眠边界 + 截止时间 + 优先级；先排高优先级和临近截止的任务，再填零碎空档。")
+
+    col_a, col_b = st.columns([2, 1])
+    with col_a:
+        st.markdown("**手动添加**")
+        with st.form("manual_task_form"):
+            title = st.text_input("任务名称")
+            duration = st.number_input("预计时长（分钟）", min_value=5, max_value=480, value=30, step=5)
+            d_date = st.date_input("截止日期", value=selected_date, key="manual_date")
+            d_time = st.time_input("截止时间", value=time(23, 59), key="manual_time")
+            priority = st.selectbox(
+                "优先级", options=[3, 2, 1], format_func=lambda x: PRIORITY_LABELS[x]
+            )
+            submitted = st.form_submit_button("添加任务")
+            if submitted:
+                if not title.strip():
+                    st.error("任务名称不能为空。")
+                else:
+                    deadline = datetime.combine(d_date, d_time).strftime("%Y-%m-%d %H:%M")
+                    db.add_task(title.strip(), int(duration), deadline, int(priority))
+                    new_plan = plan_day(
+                        db.list_tasks(),
+                        db.list_fixed_events(day),
+                        day,
+                        day_start=window_start,
+                        day_end=window_end,
+                    )
+                    save_plan(db, new_plan)
+                    st.success("已添加并重新排程。")
+                    st.rerun()
+    with col_b:
+        st.markdown("**操作**")
+        if st.button("生成 / 重排今日日程", key="plan_btn"):
+            new_plan = plan_day(
+                db.list_tasks(),
+                db.list_fixed_events(day),
+                day,
+                day_start=window_start,
+                day_end=window_end,
+            )
+            save_plan(db, new_plan)
+            st.rerun()
+        st.caption("重排只移动未完成任务，固定日程不会被覆盖。")
+
+    active_plan = plan
+    if active_plan.get("conflicts"):
+        for c in active_plan["conflicts"]:
+            st.warning(c["message"])
+
+    st.markdown("**已排入**")
+    if not active_plan.get("assignments"):
+        st.info("还没有排入任何任务。点“生成 / 重排今日日程”。")
+    for a in active_plan.get("assignments", []):
+        task = next((t for t in tasks if t["id"] == a["task_id"]), None)
+        with st.container(border=True):
+            cols = st.columns([1.1, 4, 1, 1])
+            cols[0].markdown(f"**{a['start'][11:]}–{a['end'][11:]}**")
+            cols[1].markdown(
+                f"**{a['title']}**  \n优先级：{PRIORITY_LABELS.get(a['priority'], '中')}｜预计 {a['duration_min']} 分钟"
+            )
+            if task and task["status"] == "done":
+                cols[2].success("已完成")
+            else:
+                if cols[2].button("完成", key=f"plan_done_{a['task_id']}"):
+                    db.update_task_status(a["task_id"], "done")
+                    db.add_checkin(a["task_id"], day, "done", note="任务页打卡")
+                    st.rerun()
+                if cols[3].button("删除", key=f"plan_del_{a['task_id']}"):
+                    db.delete_task(a["task_id"])
+                    st.rerun()
+
+    if active_plan.get("unscheduled"):
+        st.markdown("**未排入**")
+        for u in active_plan["unscheduled"]:
+            with st.expander(f"{u['title']}｜{u['reason']}"):
+                st.write(f"预计时长：{u['duration_min']} 分钟；截止：{u['deadline'] or '未设置'}")
+                st.write("可以尝试：")
+                for s in u.get("suggestions", []):
+                    st.write(f"- {s}")
+
+    if active_plan.get("deferred"):
+        st.markdown("**今天不强行安排**")
+        for d in active_plan["deferred"]:
+            with st.expander(f"{d['title']}｜{d['reason']}"):
+                st.write(f"预计时长：{d['duration_min']} 分钟；截止：{d['deadline'] or '未设置'}")
+                st.caption("它会在更接近截止日期时进入当天日程，不需要今天硬塞。")
+
+    st.divider()
+    st.markdown("**全部任务**")
+    if not tasks:
+        st.info("暂无任务。")
+    for t in tasks:
+        with st.container(border=True):
+            cols = st.columns([3.2, 1.2, 1.2, 0.9, 0.9])
+            cols[0].markdown(f"**{t['title']}**")
+            cols[1].caption(f"截止 {t['deadline'][5:16] if t['deadline'] else '未设置'}")
+            cols[2].caption(f"{PRIORITY_LABELS.get(int(t['priority']), '中')}优先级")
+            cols[3].caption(STATUS_LABELS.get(t["status"], t["status"]))
+            if t["status"] == "pending":
+                if cols[4].button("完成", key=f"all_done_{t['id']}"):
+                    db.update_task_status(t["id"], "done")
+                    db.add_checkin(t["id"], day, "done", note="任务列表打卡")
+                    st.rerun()
+            else:
+                if cols[4].button("撤销", key=f"all_undo_{t['id']}"):
+                    db.update_task_status(t["id"], "pending")
+                    st.rerun()
+
+# ---------------- 情绪陪伴 ----------------
+with tab_mood:
+    st.subheader("情绪陪伴")
+    st.caption("它识别的是语言里的情绪线索，不是诊断。置信度低时会保留判断，不把猜测说成事实。")
+
+    history_box = st.container()
+    with history_box:
+        if not st.session_state.chat_history:
+            st.info("你可以说：“今天特别累，但论文推进了一点”，或者“事情太多，我有点慌”。")
+        for msg in st.session_state.chat_history:
+            with st.chat_message(msg["role"]):
+                if msg.get("type") in ("crisis", "diagnosis"):
+                    st.error(msg["content"])
+                else:
+                    st.markdown(msg["content"])
+
+    prompt = st.chat_input("说说现在的感受，或者让我帮你安排今天")
+    if prompt:
+        companion = Companion(db, llm)
+        result = companion.respond(prompt, day, name)
+        st.session_state.chat_history.append({"role": "user", "content": prompt})
+        st.session_state.chat_history.append(
+            {"role": "assistant", "content": result["text"], "type": result["type"]}
+        )
+        st.rerun()
+
+    st.divider()
+    st.markdown("**最近 7 天情绪轨迹**")
+    moods_7 = db.list_moods(days=7)
+    if not moods_7:
+        st.info("还没有情绪记录。")
+    else:
+        df = pd.DataFrame(moods_7)
+        df["score"] = df["label"].map(MOOD_VALENCE).fillna(0.0)
+        df["date"] = df["date"].astype(str)
+        daily = df.groupby("date", as_index=False)["score"].mean()
+        st.line_chart(daily.set_index("date")["score"])
+        counts = df["label"].value_counts().rename(index=EMOTION_LABELS)
+        st.bar_chart(counts)
+
+    with st.expander("情绪误判？在这里纠正"):
+        st.caption("纠正只修改标签，原始识别结果会保留在纠错记录里，方便以后回看。")
+        label_keys = list(EMOTION_LABELS.keys())
+        if not moods_7:
+            st.info("还没有可以纠正的情绪记录。")
+        for m in reversed(moods_7[-8:]):
+            cols = st.columns([1.1, 3.2, 1.7, 0.8])
+            cols[0].caption(f"{m['date'][5:]} {m['time']}")
+            cols[1].markdown(m["text"])
+            current_idx = label_keys.index(m["label"]) if m["label"] in label_keys else 0
+            new_label = cols[2].selectbox(
+                "改为",
+                options=label_keys,
+                index=current_idx,
+                format_func=lambda k: EMOTION_LABELS[k],
+                key=f"mood_fix_select_{m['id']}",
+                label_visibility="collapsed",
+            )
+            if cols[3].button("保存", key=f"mood_fix_save_{m['id']}"):
+                if new_label == m["label"]:
+                    st.info("标签没有变化。")
+                else:
+                    db.update_mood_label(m["id"], new_label)
+                    st.rerun()
+        corrections = db.list_mood_corrections(days=30)
+        if corrections:
+            st.caption(f"近 30 天已纠正 {len(corrections)} 条，原始标签已保留。")
+
+    st.caption(SAFETY_DISCLAIMER)
+
+# ---------------- 晚间日记 ----------------
+with tab_diary:
+    st.subheader("晚间日记")
+    st.caption("日记只根据当天的任务、打卡和情绪记录生成；没有记录时，它会明确说“没有足够记录”，不会编。")
+    if st.button("生成 / 刷新今日日记", key="gen_diary"):
+        draft = evening_diary(
+            day, tasks, checkins_today, moods_today, plan, memories, db.list_life_logs(day)
+        )
+        polished = llm.polish_diary(draft) if llm.available else None
+        content = polished or draft
+        db.save_diary(day, content)
+        st.rerun()
+
+    diary = db.get_diary(day)
+    if diary:
+        with st.container(border=True):
+            show_text(diary["content"])
+        st.download_button(
+            "下载今日日记",
+            data=diary["content"],
+            file_name=f"diary_{day}.txt",
+            mime="text/plain",
+        )
+    else:
+        st.info("今天还没有生成日记。先完成一次打卡或记录心情，再点上面的按钮。")
+
+    with st.expander("查看最近日记"):
+        for d in db.list_diaries(limit=7):
+            st.markdown(f"**{d['date']}**")
+            show_text(d["content"][:1200])
+            st.divider()
+
+# ---------------- 周复盘 ----------------
+with tab_review:
+    st.subheader("周复盘")
+    stats = db.get_weekly_stats(7)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("完成任务", f"{stats['done_tasks']} / {stats['total_tasks']}")
+    c2.metric("完成率", f"{stats['completion_rate']:.0%}")
+    c3.metric("逾期任务", stats["overdue_tasks"])
+    c4.metric("日程重排", stats["reschedules"])
+
+    if st.button("生成最近 7 天复盘", key="gen_review"):
+        st.session_state.review_text = weekly_review(stats, tasks, db.list_moods(days=7), 7)
+    if st.session_state.review_text:
+        with st.container(border=True):
+            show_text(st.session_state.review_text)
+
+    if stats["mood_counts"]:
+        st.markdown("**情绪分布**")
+        mood_series = pd.Series(stats["mood_counts"]).rename(index=EMOTION_LABELS)
+        st.bar_chart(mood_series)
+
+    checkins_all = db.list_checkins()
+    if checkins_all:
+        st.markdown("**每日打卡次数**")
+        cdf = pd.DataFrame(checkins_all)
+        st.bar_chart(cdf.groupby("date").size())
+
+# ---------------- 设置与说明 ----------------
+with tab_settings:
+    st.subheader("设置与说明")
+    st.markdown(
+        """
+        **运行方式**
+        - 每个账号独立数据库：`data/users/user_<id>.db`，账号之间互不可见。
+        - 离线模式：没有 API Key 也能完整使用，数据只写入本机。
+        - API 模式：服务端 Key 由管理员配置；也可以在下面填个人 Key，仅本次浏览器会话有效。
+        - 公开部署时请使用 HTTPS，并提醒用户不要填写真实姓名、住址、身份证号等敏感信息。
+
+        **架构**
+        感知（任务解析/生活流水/情绪识别）→ 画像（作息/精力/激励风格）→ 规划（约束排程/冲突重排）→
+        记忆（每用户独立 SQLite）→ 工具（日历/待办/日记/统计）→ 执行（打卡/完成率）→ 反思（日记/周复盘）。
+
+        **课程对应**
+        - 选题五：心智日程陪伴智能体
+        - 核心功能：目标拆解、冲突重排、情绪识别与校准、执行追踪、长期记忆、生活流水、动态督促
+        - 知识点：搜索/约束排程、逻辑约束校验、不确定性（置信度）、机器学习（朴素贝叶斯）、智能体记忆与画像
+        - 伦理：非诊断、分级危机响应、隐私最小化、不诱导依赖
+        """
+    )
+
+    st.divider()
+    st.markdown("**个人 API Key（可选）**")
+    personal_input = st.text_input(
+        "DeepSeek API Key",
+        value=st.session_state.get("personal_api_key", ""),
+        type="password",
+        key="personal_key_input",
+        help="只保存在当前浏览器会话，不写入数据库。公开部署建议由管理员配置服务端 Key。",
+    )
+    if st.button("保存到本次会话", key="save_personal_key"):
+        st.session_state.personal_api_key = personal_input.strip()
+        st.success("已保存，下次刷新仍在本会话内有效。")
+        st.rerun()
+    if st.button("测试 API 连接", key="test_api"):
+        test_client = LLMClient(personal_input.strip() or server_key)
+        if not test_client.available:
+            st.warning("还没有配置 Key：可以先填个人 Key，或让管理员设置服务端 Key。")
+        else:
+            reply = test_client.chat(
+                [{"role": "user", "content": "只回复两个字：可用"}], temperature=0, timeout=15
+            )
+            if reply:
+                st.success(f"连接成功，模型返回：{reply[:40]}")
+            else:
+                st.error(f"连接失败：{test_client.last_error or '未知错误'}")
+    if llm.last_error:
+        st.caption(f"最近一次 API 调用失败：{llm.last_error}")
+
+    st.divider()
+    st.markdown("**作息与督促风格**")
+    sleep_start = st.text_input("通常几点睡", value=memories.get("sleep_start", "23:30"))
+    sleep_end = st.text_input("通常几点起", value=memories.get("sleep_end", "07:00"))
+    st.caption("排程会按这里的作息留出睡眠边界；格式为 HH:MM，例如 23:30。")
+    style_options = ["温和", "自动", "督促"]
+    current_style = memories.get("motivation_style", "温和")
+    style_index = style_options.index(current_style) if current_style in style_options else 0
+    style = st.selectbox("激励风格", style_options, index=style_index)
+    st.caption(
+        "“自动”会先温和，只有完成率低且出现连续拖延（逾期 ≥2 或频繁重排）时才加强督促；"
+        "近期焦虑或疲惫较多时仍以劝休息为主。“督促”也会避免羞辱式表达。"
+    )
+
+    st.markdown("**四时段站内提醒**")
+    st.caption("默认早 08:00、午 12:00、晚 18:00、睡前 22:30；只在打开页面时提醒一次，不推送通知。")
+    reminder_inputs = {}
+    rcols = st.columns(4)
+    for idx, (slot, hhmm, slot_text) in enumerate(reminder_times(memories)):
+        labels = {"morning": "早", "noon": "午", "evening": "晚", "sleep": "睡前"}
+        reminder_inputs[slot] = rcols[idx].text_input(
+            labels.get(slot, slot), value=hhmm, key=f"reminder_input_{slot}"
+        )
+    if st.button("保存到画像", key="save_profile"):
+        valid = True
+        for label, value in [("睡觉", sleep_start), ("起床", sleep_end)]:
+            try:
+                datetime.strptime(value, "%H:%M")
+            except ValueError:
+                valid = False
+                st.error(f"{label}时间格式不对：{value}，请用 HH:MM。")
+        if valid and sleep_start >= sleep_end:
+            valid = False
+            st.error("起床时间必须晚于睡觉时间，例如 23:30 睡、07:00 起。")
+        for slot, hhmm in reminder_inputs.items():
+            try:
+                datetime.strptime(hhmm, "%H:%M")
+            except ValueError:
+                valid = False
+                st.error(f"提醒时间格式不对：{hhmm}，请用 HH:MM。")
+        if valid:
+            db.set_memory("sleep_start", sleep_start)
+            db.set_memory("sleep_end", sleep_end)
+            db.set_memory("motivation_style", style)
+            for slot, hhmm in reminder_inputs.items():
+                db.set_memory(f"reminder_{slot}", hhmm)
+            st.success("已保存到你的画像。下次对话和提醒会按这个设置调整。")
+            st.rerun()
+
+    st.divider()
+    st.markdown("**数据导出**")
+    st.download_button(
+        "导出全部数据（JSON）",
+        data=db.export_json(),
+        file_name=f"companion_export_{day}.json",
+        mime="application/json",
+    )
+
+    st.divider()
+    st.markdown("**AI 使用说明模板**")
+    st.caption("按课程要求，提交前请把这份说明改成你的真实情况，并放在报告附录。")
+    st.text_area("可直接复制、修改", AI_USAGE_TEMPLATE, height=320)
+
+    st.divider()
+    st.markdown("**重置数据**")
+    confirm = st.checkbox("我确认要清空本机所有任务、情绪、日记与打卡记录")
+    if st.button("清空并重置示例数据", disabled=not confirm):
+        db.reset_and_seed(selected_date)
+        st.session_state.chat_history = []
+        st.session_state.parsed = None
+        st.session_state.review_text = ""
+        st.rerun()
+
+    st.caption(SAFETY_DISCLAIMER)
