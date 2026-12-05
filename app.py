@@ -16,8 +16,9 @@ from agent.config import (
 from agent.db import Database
 from agent.diary import MOOD_VALENCE, evening_diary, morning_briefing, weekly_review
 from agent.emotion import analyze_emotion
+from agent.goal import decompose_goal
 from agent.llm import LLMClient
-from agent.parser import parse_task
+from agent.parser import parse_task_ai
 from agent.reminders import current_reminder, mark_shown, reminder_times
 from agent.safety import SAFETY_DISCLAIMER, check_safety
 from agent.scheduler import plan_day, timeline, window_from_memories
@@ -233,7 +234,13 @@ day = selected_date.isoformat()
 name = user["display_name"]
 server_key = server_api_key()
 personal_key = st.session_state.get("personal_api_key", "")
-llm = LLMClient(personal_key or server_key)
+personal_base = st.session_state.get("personal_api_base", "")
+personal_model = st.session_state.get("personal_model", "")
+llm = LLMClient(
+    personal_key or server_key,
+    model=personal_model or None,
+    base_url=personal_base or None,
+)
 if llm.available:
     source = "个人 Key" if personal_key else "服务端 Key"
     st.sidebar.success(f"API 已连接（{source}）")
@@ -402,12 +409,17 @@ with tab_today:
     )
     qcol1, qcol2 = st.columns([1, 1])
     if qcol1.button("解析这句话", key="quick_parse"):
-        st.session_state.parsed = parse_task(quick)
+        st.session_state.parsed = parse_task_ai(quick, llm)
     if st.session_state.parsed:
         p = st.session_state.parsed
         st.info(
             f"任务：{p.title}｜时长：{p.duration_min} 分钟｜"
             f"截止：{p.deadline or '待确认'}｜优先级：{PRIORITY_LABELS[p.priority]}"
+        )
+        st.caption(
+            "解析方式：大模型（AI）"
+            if p.source == "llm"
+            else "解析方式：本地规则（未配置模型或模型调用失败，主线仍可用）"
         )
         if p.needs_clarification:
             st.warning(p.question)
@@ -571,6 +583,72 @@ with tab_life:
 with tab_tasks:
     st.subheader("任务与日程")
     st.caption("排程规则：固定日程 + 睡眠边界 + 截止时间 + 优先级；先排高优先级和临近截止的任务，再填零碎空档。")
+
+    with st.expander("AI 目标拆解：把长期目标拆成每天能做的任务", expanded=False):
+        st.caption("模型会拆出里程碑和 4–10 个任务；未配置模型或调用失败时，自动退回规则模板，仍然可用。")
+        goal_text = st.text_area(
+            "目标",
+            placeholder="例如：两周内完成课程论文初稿",
+            key="goal_text",
+        )
+        gc1, gc2 = st.columns(2)
+        with gc1:
+            goal_deadline = st.date_input(
+                "目标截止日期",
+                value=selected_date + timedelta(days=7),
+                key="goal_deadline",
+            )
+        with gc2:
+            goal_daily = st.number_input(
+                "每天可投入（分钟）",
+                min_value=15,
+                max_value=480,
+                value=90,
+                step=15,
+                key="goal_daily",
+            )
+        if st.button("AI 拆解目标", key="goal_decompose_btn"):
+            if not goal_text.strip():
+                st.error("先写一个目标，再拆解。")
+            else:
+                goal_plan = decompose_goal(
+                    goal_text, goal_deadline, int(goal_daily), llm, today=selected_date
+                )
+                st.session_state["goal_plan"] = goal_plan
+                if goal_plan.source == "llm":
+                    st.success("已用模型拆解。先检查任务，再决定是否加入任务库。")
+                else:
+                    st.warning(goal_plan.note)
+        goal_plan = st.session_state.get("goal_plan")
+        if goal_plan:
+            st.markdown("**里程碑**")
+            for m in goal_plan.milestones:
+                st.write(f"- {m}")
+            st.markdown("**任务预览**")
+            preview = pd.DataFrame([
+                {
+                    "任务": t["title"],
+                    "时长(分钟)": t["duration_min"],
+                    "截止": t["deadline"],
+                    "优先级": PRIORITY_LABELS.get(t["priority"], "中"),
+                    "分类": t.get("category", ""),
+                }
+                for t in goal_plan.tasks
+            ])
+            st.table(preview)
+            if st.button("全部加入任务库", key="goal_add_btn"):
+                for t in goal_plan.tasks:
+                    db.add_task(
+                        t["title"],
+                        int(t["duration_min"]),
+                        t["deadline"],
+                        int(t["priority"]),
+                        t.get("category", "目标拆解"),
+                    )
+                count = len(goal_plan.tasks)
+                st.session_state["goal_plan"] = None
+                st.success(f"已加入 {count} 个任务，可以继续生成今日日程。")
+                st.rerun()
 
     col_a, col_b = st.columns([2, 1])
     with col_a:
@@ -833,18 +911,38 @@ with tab_settings:
     st.divider()
     st.markdown("**个人 API Key（可选）**")
     personal_input = st.text_input(
-        "DeepSeek API Key",
+        "API Key",
         value=st.session_state.get("personal_api_key", ""),
         type="password",
         key="personal_key_input",
-        help="只保存在当前浏览器会话，不写入数据库。公开部署建议由管理员配置服务端 Key。",
+        help="只保存在当前浏览器会话，不写入数据库。DeepSeek、智谱 GLM、通义千问兼容接口或本地 Ollama 都可以。",
+    )
+    base_input = st.text_input(
+        "模型服务地址（可选）",
+        value=st.session_state.get("personal_api_base", ""),
+        key="personal_base_input",
+        placeholder="https://api.deepseek.com/chat/completions",
+        help="必须是完整的 chat/completions 地址；Ollama 可填 http://localhost:11434/v1/chat/completions。",
+    )
+    model_input = st.text_input(
+        "模型名（可选）",
+        value=st.session_state.get("personal_model", ""),
+        key="personal_model_input",
+        placeholder="deepseek-chat / glm-4-flash / qwen-plus",
+        help="留空时使用服务端默认模型。",
     )
     if st.button("保存到本次会话", key="save_personal_key"):
         st.session_state.personal_api_key = personal_input.strip()
+        st.session_state.personal_api_base = base_input.strip()
+        st.session_state.personal_model = model_input.strip()
         st.success("已保存，下次刷新仍在本会话内有效。")
         st.rerun()
     if st.button("测试 API 连接", key="test_api"):
-        test_client = LLMClient(personal_input.strip() or server_key)
+        test_client = LLMClient(
+            personal_input.strip() or server_key,
+            model=model_input.strip() or None,
+            base_url=base_input.strip() or None,
+        )
         if not test_client.available:
             st.warning("还没有配置 Key：可以先填个人 Key，或让管理员设置服务端 Key。")
         else:

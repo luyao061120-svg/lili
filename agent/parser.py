@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -22,6 +23,7 @@ class ParsedTask:
     matched_duration: str = ""
     fuzzy: bool = False
     notes: list[str] = field(default_factory=list)
+    source: str = "rule"
 
 
 def _cn_to_int(text: str) -> int:
@@ -230,3 +232,87 @@ def parse_task(text: str, now: datetime | None = None) -> ParsedTask:
         fuzzy=fuzzy,
         notes=notes,
     )
+
+
+def _clean_json(text: str) -> str:
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    start, end = s.find("{"), s.rfind("}")
+    if start >= 0 and end > start:
+        s = s[start:end + 1]
+    return s
+
+
+def _normalize_deadline(value, now: datetime) -> str:
+    if value in (None, ""):
+        return ""
+    s = str(value).strip().replace("T", " ")
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return ""
+    if len(s) <= 10:
+        dt = datetime.combine(dt.date(), time(23, 59))
+    if dt.date() < now.date():
+        return ""
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def parse_task_ai(text: str, llm=None, now: datetime | None = None) -> ParsedTask:
+    """优先用大模型解析一句话任务，失败时退回本地规则。
+
+    规则解析始终先跑一遍，作为缺省值和兜底，保证没有 Key 或模型出错时主流程不受影响。
+    """
+    now = now or datetime.now()
+    base = parse_task(text, now)
+    if llm is None or not getattr(llm, "available", False):
+        return base
+
+    try:
+        raw = llm.parse_task(text, now.strftime("%Y-%m-%d %H:%M"))
+    except Exception:
+        raw = None
+
+    data = None
+    if raw:
+        try:
+            data = json.loads(_clean_json(raw))
+        except (TypeError, ValueError):
+            data = None
+    if not isinstance(data, dict):
+        base.notes.append("AI 解析失败，已使用本地规则")
+        return base
+
+    title = str(data.get("title") or "").strip()
+    if title:
+        base.title = title[:60]
+
+    try:
+        duration = int(data.get("duration_min"))
+    except (TypeError, ValueError):
+        duration = base.duration_min
+    base.duration_min = max(5, min(480, duration))
+
+    try:
+        priority = int(data.get("priority"))
+    except (TypeError, ValueError):
+        priority = 0
+    if 1 <= priority <= 3:
+        base.priority = priority
+
+    deadline = _normalize_deadline(data.get("deadline"), now)
+    if deadline:
+        base.deadline = deadline
+        base.fuzzy = False
+        base.needs_clarification = False
+        base.question = ""
+    elif not base.deadline:
+        base.needs_clarification = True
+        if not base.question:
+            base.question = "这件事希望什么时候前完成？可以告诉我具体日期，比如“明天18点前”。"
+
+    base.source = "llm"
+    base.notes.append("由大模型解析")
+    return base

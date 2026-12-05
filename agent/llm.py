@@ -12,10 +12,20 @@ class LLMClient:
         model: str | None = None,
         base_url: str | None = None,
     ):
-        self.api_key = (api_key or os.getenv("DEEPSEEK_API_KEY", "")).strip()
-        self.model = model or os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-        self.base_url = base_url or os.getenv(
-            "DEEPSEEK_BASE_URL", "https://api.deepseek.com/chat/completions"
+        self.api_key = (
+            api_key
+            or os.getenv("LLM_API_KEY", "")
+            or os.getenv("DEEPSEEK_API_KEY", "")
+        ).strip()
+        self.model = (
+            model
+            or os.getenv("LLM_MODEL", "")
+            or os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+        )
+        self.base_url = (
+            base_url
+            or os.getenv("LLM_BASE_URL", "")
+            or os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/chat/completions")
         )
         self.last_error = ""
 
@@ -51,6 +61,52 @@ class LLMClient:
         except Exception as exc:  # 网络/额度/格式问题都降级到规则
             self.last_error = f"{type(exc).__name__}: {exc}"
             return None
+
+    def decompose_goal(
+        self, goal: str, deadline: str, daily_minutes: int, today: str
+    ) -> str | None:
+        if not self.available:
+            return None
+        system = (
+            "你是目标拆解助手。请把用户的长期目标拆成可执行的里程碑和任务。"
+            "只输出一个 JSON 对象，不要 Markdown，不要解释。格式："
+            '{"milestones":["里程碑1","里程碑2"],'
+            '"tasks":[{"title":"任务名","duration_min":60,'
+            '"deadline":"YYYY-MM-DD","priority":1-3,"category":"分类"}]}。'
+            "要求：任务 4 到 10 个；每个任务 10 到 240 分钟；"
+            "deadline 必须不早于今天、不晚于目标截止日期；"
+            "priority 只能是 1、2、3；任务要具体到能直接执行，不要写“努力完成”；"
+            "不要做心理诊断，不要编造用户没有提供的信息。"
+        )
+        user = (
+            f"今天：{today}\n目标：{goal}\n目标截止日期：{deadline}\n"
+            f"每天可投入：{daily_minutes} 分钟。请拆解。"
+        )
+        return self.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.3,
+            timeout=60,
+        )
+
+    def parse_task(self, text: str, now: str) -> str | None:
+        if not self.available:
+            return None
+        system = (
+            "你是任务解析器。把用户的一句话解析成结构化任务，只输出一个 JSON 对象，"
+            "不要 Markdown，不要解释。格式："
+            '{"title":"任务名","duration_min":30,'
+            '"deadline":"YYYY-MM-DD HH:MM","priority":2}。'
+            "要求：title 去掉“帮我记一下”“提醒我”等口头语，保留动作和对象；"
+            "duration_min 是整数，5 到 480；priority 1=低、2=中、3=高；"
+            "deadline 不早于当前时间，无法确定时返回空字符串；"
+            "不要编造用户没有提供的信息；不要做心理诊断。"
+        )
+        user = f"当前时间：{now}\n用户原话：{text}"
+        return self.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.1,
+            timeout=20,
+        )
 
     def polish_diary(self, draft: str) -> str | None:
         if not self.available:

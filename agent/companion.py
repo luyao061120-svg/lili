@@ -6,7 +6,7 @@ from .db import Database
 from .diary import evening_diary, morning_briefing, weekly_review
 from .emotion import EmotionResult, analyze_emotion
 from .llm import LLMClient
-from .parser import parse_task
+from .parser import parse_task_ai
 from .safety import check_safety
 from .scheduler import plan_day, window_from_memories
 
@@ -76,7 +76,7 @@ class Companion:
         )
 
     def _handle_add_task(self, text: str, day: str) -> dict:
-        parsed = parse_task(text)
+        parsed = parse_task_ai(text, self.llm)
         if parsed.needs_clarification and not parsed.deadline:
             return {
                 "type": "task_clarify",

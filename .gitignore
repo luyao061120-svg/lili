@@ -10,3 +10,8 @@ data/auth.db
 data/auth.db-journal
 data/users/
 ~$*
+build/
+dist/
+*.spec
+installer/output/
+docs/screenshots/probe_local.png

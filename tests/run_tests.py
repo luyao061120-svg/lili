@@ -18,10 +18,20 @@ from agent.metrics import (
     mood_accuracy,
     scheduling_success_rate,
 )
-from agent.parser import parse_task
+from agent.parser import parse_task, parse_task_ai
 from agent.reminders import current_reminder, mark_shown
 from agent.safety import check_safety
 from agent.scheduler import plan_day
+
+
+class _FakeLLM:
+    available = True
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def parse_task(self, text, now):
+        return self.payload
 
 
 class TestParser(unittest.TestCase):
@@ -57,6 +67,41 @@ class TestParser(unittest.TestCase):
         p = parse_task("下周三前把报销材料准备好，大概1小时，重要", now=datetime(2026, 12, 2, 10, 0))
         self.assertIn("报销材料", p.title)
         self.assertNotIn("1小时", p.title)
+
+    def test_ai_parse_overrides_fields(self):
+        payload = (
+            '```json\n{"title":"提交报销材料","duration_min":45,'
+            '"deadline":"2026-12-03 18:00","priority":3}\n```'
+        )
+        p = parse_task_ai(
+            "下周三前把报销材料准备好，大概1小时",
+            _FakeLLM(payload),
+            now=datetime(2026, 12, 2, 10, 0),
+        )
+        self.assertEqual(p.source, "llm")
+        self.assertEqual(p.title, "提交报销材料")
+        self.assertEqual(p.duration_min, 45)
+        self.assertEqual(p.priority, 3)
+        self.assertEqual(p.deadline, "2026-12-03 18:00")
+        self.assertFalse(p.needs_clarification)
+
+    def test_ai_parse_bad_json_falls_back(self):
+        p = parse_task_ai(
+            "明天18点前发周报",
+            _FakeLLM("这不是 JSON"),
+            now=datetime(2026, 12, 2, 10, 0),
+        )
+        self.assertEqual(p.source, "rule")
+        self.assertTrue(p.deadline.startswith("2026-12-03 18:00"))
+
+    def test_ai_parse_without_llm_uses_rule(self):
+        p = parse_task_ai(
+            "明天18点前发周报",
+            None,
+            now=datetime(2026, 12, 2, 10, 0),
+        )
+        self.assertEqual(p.source, "rule")
+        self.assertTrue(p.deadline.startswith("2026-12-03 18:00"))
 
 
 class TestScheduler(unittest.TestCase):
