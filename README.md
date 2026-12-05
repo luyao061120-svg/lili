@@ -122,6 +122,7 @@ DEEPSEEK_MODEL = "deepseek-chat"
 - 本地：`python -m streamlit run app.py`，只有本机可访问。
 - 校园网/局域网：`python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8501`，同网段的人可通过你的 IP 访问。
 - 公开网站：需要云服务器、域名、HTTPS 反向代理和密钥托管；建议先做小范围试用，不要直接收集真实敏感信息。Streamlit Community Cloud 也可以，但国内访问稳定性一般。
+- 当前演示部署：Railway（持久磁盘挂载 `/data`），地址 https://mind-companion-agent-production.up.railway.app 。Railway 试用额度用完后服务可能停止，长期使用需迁移到本机隧道或免费云数据库方案。
 
 ## 测试
 
@@ -163,9 +164,9 @@ python tests/eval_emotion.py tests/emotion_eval_set.jsonl
 | 连续使用不少于 7 天 | 每天用“今日/生活流水/情绪/日记”产生真实记录；每个账号可导出自己的数据 |
 | 至少 3 类典型对话 | 拖延、焦虑、计划冲突、气话与真实风险（见测试与演示脚本） |
 | 伦理与安全（必答） | `safety.py` + 界面声明 + 分级响应话术 |
-| 10 条以上测试用例 | `tests/` 共 31 条 |
+| 10 条以上测试用例 | `tests/` 共 48 条（41 核心 + 7 账号） |
 | 3 个量化指标 | 任务完成率、冲突重排成功率、情绪分类置信度/准确率 |
-| 不少于 5000 字报告 | 报告大纲见下 |
+| 报告正文不少于 10000 字 | 完整版见 `docs/心智日程陪伴智能体_设计说明书_完整版.docx` |
 | Git 6 次有效 commit、跨度 ≥2 周 | 见“Git 提交路线” |
 | AI 使用说明 | 界面“设置与说明”内置模板 |
 
@@ -206,7 +207,7 @@ python tests/eval_emotion.py tests/emotion_eval_set.jsonl
 5. `feat: 日记、周复盘与长期记忆`
 6. `feat: 多用户注册登录与一人一库`
 7. `feat: DeepSeek API 接入与离线降级`
-8. `test: 31 条测试与演示数据`
+8. `test: 48 条测试与演示数据`
 9. `docs: README、AI 使用说明与报告初稿`
 
 仓库命名按课程要求：`课程号-学号-姓名-项目名`，例如 `AI-1024007535-张三-心智日程陪伴智能体`。使用本人账号提交，禁止共用仓库或 API Key。

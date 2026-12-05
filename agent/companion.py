@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 
 from .config import EMOTION_LABELS
@@ -119,15 +120,17 @@ class Companion:
 
     def _find_task(self, text: str) -> list[dict]:
         pending = [t for t in self.db.list_tasks(status="pending")]
+        # 去掉“完成/打卡”这类动作词，避免把“完成”误当成任务名的一部分
+        query = re.sub(r"^(我)?(已经)?(完成|做完了|打卡|搞定了)\s*", "", text).strip()
+        direct = [t for t in pending if t["title"] in query or query in t["title"]]
+        if direct:
+            return sorted(direct, key=lambda t: -len(t["title"]))
         hits = []
         for t in pending:
             title = t["title"]
-            if title in text or text in title:
-                hits.append(t)
-                continue
             # 两字片段重叠，足以处理“周报做完了”这类口语
             for i in range(len(title) - 1):
-                if title[i:i + 2] in text:
+                if title[i:i + 2] in query:
                     hits.append(t)
                     break
         return hits

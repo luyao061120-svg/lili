@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-05",
+  "days": 7,
+  "completion": {
+    "done": 13,
+    "total": 18,
+    "rate": 0.7222222222222222
+  },
+  "scheduling": {
+    "scheduled": 3,
+    "total": 5,
+    "rate": 0.6
+  },
+  "life_logs": {
+    "complete_days": 6,
+    "days": 7,
+    "rate": 0.8571428571428571
+  },
+  "emotion_eval": {
+    "samples": 36,
+    "correct": 31,
+    "accuracy": 0.8611111111111112
+  },
+  "tests": {
+    "total": 48,
+    "passed": 48,
+    "failed": 0
+  },
+  "today_plan": {
+    "assignments": 3,
+    "unscheduled": 2,
+    "conflicts": 2
+  }
+}

@@ -203,7 +203,7 @@ def parse_task(text: str, now: datetime | None = None) -> ParsedTask:
     for piece in [matched_deadline, matched_duration]:
         if piece:
             title = title.replace(piece, " ")
-    for word in high_words + low_words + ["大概", "大约", "左右", "之前", "帮我", "请", "记得", "提醒我", "安排"]:
+    for word in high_words + low_words + ["大概", "大约", "左右", "之前", "帮我记一下", "帮我记", "记一下", "帮我", "请", "记得", "提醒我", "安排"]:
         title = title.replace(word, " ")
     title = re.sub(r"[，。！？、；：,.!?;:]+", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" 的")
