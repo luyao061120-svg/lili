@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+data/*.db
+data/users
+data/auth.db
+docs
+tests
+.env
+.streamlit/secrets.toml

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import DATA_DIR, EMOTION_LABELS
+from .config import BASE_DIR, DATA_DIR, EMOTION_LABELS
 
 # 轻量情绪词典：用于可解释的关键词证据，和朴素贝叶斯模型融合
 LEXICON = {
@@ -67,6 +67,8 @@ class NaiveBayesEmotion:
     def __init__(self, seed_path: Path | None = None):
         self.labels = list(EMOTION_LABELS.keys())
         self.seed_path = seed_path or (DATA_DIR / "emotion_seed.json")
+        if not self.seed_path.exists():
+            self.seed_path = BASE_DIR / "data" / "emotion_seed.json"
         self.label_docs = {label: 0 for label in self.labels}
         self.token_counts = {label: {} for label in self.labels}
         self.total_tokens = {label: 0 for label in self.labels}

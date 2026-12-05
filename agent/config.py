@@ -1,7 +1,8 @@
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path(os.getenv("MIND_DATA_DIR") or (BASE_DIR / "data"))
 DB_PATH = DATA_DIR / "companion.db"
 
 DAY_START = "07:00"
