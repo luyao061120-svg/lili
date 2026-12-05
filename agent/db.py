@@ -462,12 +462,17 @@ class Database:
         total = len(tasks)
         done = sum(1 for t in tasks if t["status"] == "done")
         pending = sum(1 for t in tasks if t["status"] == "pending")
-        now = datetime.now().isoformat(timespec="minutes")
-        overdue = sum(
-            1
-            for t in tasks
-            if t["status"] == "pending" and t.get("deadline") and t["deadline"] < now
-        )
+        now_dt = datetime.now()
+        overdue = 0
+        for t in tasks:
+            if t["status"] != "pending" or not t.get("deadline"):
+                continue
+            try:
+                deadline_dt = datetime.fromisoformat(t["deadline"])
+            except ValueError:
+                continue
+            if deadline_dt < now_dt:
+                overdue += 1
         moods = [dict(r) for r in self.conn.execute(
             "SELECT * FROM moods WHERE date >= ? ORDER BY date ASC", (start,)
         ).fetchall()]
