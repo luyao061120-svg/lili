@@ -23,7 +23,7 @@ from agent.reminders import current_reminder, mark_shown, reminder_times
 from agent.safety import SAFETY_DISCLAIMER, check_safety
 from agent.scheduler import plan_day, timeline, window_from_memories
 
-st.set_page_config(page_title="心智日程陪伴智能体", layout="wide")
+st.set_page_config(page_title="理理", layout="wide")
 
 st.markdown(
     """
@@ -163,8 +163,8 @@ if st.session_state.user is None:
             st.rerun()
 
 if st.session_state.user is None:
-    st.title("心智日程陪伴智能体")
-    st.caption("一人一个账号，每个账号独立数据库。没有账号可以先注册。")
+    st.title("理理")
+    st.caption("理清思路，安安心心。一人一个账号，每个账号独立数据库。没有账号可以先注册。")
 
     login_tab, register_tab = st.tabs(["登录", "注册"])
     with login_tab:
@@ -224,8 +224,8 @@ user = st.session_state.user
 db = get_user_db(user["id"], str(auth.db_path_for(user)))
 
 # ---------------- 侧边栏 ----------------
-st.sidebar.title("心智日程陪伴智能体")
-st.sidebar.caption("《人工智能原理与应用》课程大作业 · 选题五")
+st.sidebar.title("理理")
+st.sidebar.caption("理清思路，安安心心 · 课程作品")
 st.sidebar.caption(f"账号：{user['username']} · {user['display_name']}")
 selected_date = st.sidebar.date_input("查看日期", value=date.today())
 selected_date = selected_date or date.today()
@@ -281,8 +281,8 @@ today_tasks = today_task_list(tasks, plan, day)
 done_today = sum(1 for t in today_tasks if t["status"] == "done")
 completion = (done_today / len(today_tasks)) if today_tasks else 0.0
 
-st.title("心智日程陪伴智能体")
-st.caption("把任务、情绪、复盘放在同一个地方：先安排，再执行，晚上如实记录。")
+st.title("理理")
+st.caption("理清思路，安安心心：把任务、情绪、复盘放在同一个地方，先安排，再执行，晚上如实记录。")
 
 tab_today, tab_life, tab_tasks, tab_mood, tab_diary, tab_review, tab_settings = st.tabs(
     ["今日", "生活流水", "任务与日程", "情绪陪伴", "晚间日记", "周复盘", "设置与说明"]
@@ -901,7 +901,7 @@ with tab_settings:
         记忆（每用户独立 SQLite）→ 工具（日历/待办/日记/统计）→ 执行（打卡/完成率）→ 反思（日记/周复盘）。
 
         **课程对应**
-        - 选题五：心智日程陪伴智能体
+        - 选题五：心智日程陪伴智能体（现名「理理」，取“理清思路，安安心心”之意）
         - 核心功能：目标拆解、冲突重排、情绪识别与校准、执行追踪、长期记忆、生活流水、动态督促
         - 知识点：搜索/约束排程、逻辑约束校验、不确定性（置信度）、机器学习（朴素贝叶斯）、智能体记忆与画像
         - 伦理：非诊断、分级危机响应、隐私最小化、不诱导依赖

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把桌面版打包成 dist/MindCompanion/MindCompanion.exe（Windows）。
+"""把桌面版打包成 dist/Lili/Lili.exe（Windows）。
 
 用法：
     python build_desktop.py
@@ -15,7 +15,7 @@ EXCLUDES = [
 
 args = [
     "desktop.py",
-    "--name", "MindCompanion",
+    "--name", "Lili",
     "--onedir",
     "--windowed",
     "--noconfirm",

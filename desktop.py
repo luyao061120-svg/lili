@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """桌面版启动器：本地起 Streamlit，再用 PyWebview 打开原生窗口。
 
-数据目录固定到 %APPDATA%\\MindCompanion\\data，关闭应用后仍然保留。
+理理（Lili）：理清思路，安安心心。
+数据目录固定到 %APPDATA%\\Lili\\data，关闭应用后仍然保留。
 """
 
 import multiprocessing
@@ -12,7 +13,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-APP_NAME = "MindCompanion"
+APP_NAME = "Lili"
+LEGACY_APP_NAME = "MindCompanion"
 
 
 def app_dir() -> Path:
@@ -22,8 +24,13 @@ def app_dir() -> Path:
 
 
 def prepare_data_dir() -> Path:
-    base = Path(os.getenv("APPDATA", Path.home())) / APP_NAME
+    appdata = Path(os.getenv("APPDATA", Path.home()))
+    base = appdata / APP_NAME
     data_dir = base / "data"
+    legacy_data = appdata / LEGACY_APP_NAME / "data"
+    if not data_dir.exists() and legacy_data.exists():
+        import shutil
+        shutil.copytree(legacy_data, data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     seed_src = app_dir() / "data" / "emotion_seed.json"
     seed_dst = data_dir / "emotion_seed.json"
@@ -104,7 +111,7 @@ def main() -> int:
     import webview
 
     webview.create_window(
-        "心智日程陪伴智能体",
+        "理理",
         url,
         width=1280,
         height=900,
