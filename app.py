@@ -205,6 +205,87 @@ LIFE_HINTS = {
 }
 TASK_HINTS = ["截止", "提交", "要交", "ddl", "DDL", "作业", "报告", "周报", "开会", "面试", "预约"]
 
+LIFE_CATEGORIES = {
+    "wake": "起床",
+    "meal": "三餐",
+    "sleep": "睡觉",
+    "spend": "花费",
+    "talk": "关键话",
+    "other": "其他",
+}
+
+EXTRACT_PROMPT = (
+    "从用户这句话里抽取可以记下来的信息，只输出一个 JSON 对象，不要解释。格式："
+    '{"tasks":[{"title":"任务名","duration_min":30,"deadline":"YYYY-MM-DD HH:MM","priority":1}],'
+    '"records":[{"time":"HH:MM","category":"wake|meal|sleep|spend|talk|other",'
+    '"content":"发生了什么","amount":0}]}。'
+    "tasks 只在用户明确提到要做、要交、要完成的事时才有；"
+    "records 记录已经发生的生活事件（吃了什么、花了多少钱、和谁聊了什么、几点睡）；"
+    "没有对应内容就返回空数组；不要编造用户没说的信息。今天的日期是 {today}。"
+)
+
+
+def extract_with_llm(llm: LLMClient, text: str, day: str) -> dict | None:
+    raw = llm.chat(
+        [
+            {"role": "system", "content": EXTRACT_PROMPT.format(today=day)},
+            {"role": "user", "content": text},
+        ],
+        temperature=0,
+        timeout=20,
+    )
+    if not raw:
+        return None
+    cleaned = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def apply_extraction(db: Database, data: dict, day: str) -> list[str]:
+    notes: list[str] = []
+    for item in (data.get("tasks") or [])[:5]:
+        title = (item.get("title") or "").strip()
+        if not title:
+            continue
+        try:
+            duration = int(item.get("duration_min") or 30)
+        except (TypeError, ValueError):
+            duration = 30
+        try:
+            priority = int(item.get("priority") or 2)
+        except (TypeError, ValueError):
+            priority = 2
+        db.add_task(
+            title=title,
+            duration_min=max(5, min(480, duration)),
+            deadline=(item.get("deadline") or "").strip(),
+            priority=priority if priority in (1, 2, 3) else 2,
+        )
+        notes.append(f"任务：{title}")
+    for item in (data.get("records") or [])[:10]:
+        content = (item.get("content") or "").strip()
+        if not content:
+            continue
+        category = item.get("category") or "other"
+        if category not in LIFE_CATEGORIES:
+            category = "other"
+        try:
+            amount = float(item.get("amount") or 0) or None
+        except (TypeError, ValueError):
+            amount = None
+        db.add_life_log(
+            day=day,
+            time_str=(item.get("time") or datetime.now().strftime("%H:%M"))[:5],
+            category=category,
+            content=content[:200],
+            amount=amount,
+        )
+        notes.append(f"记录：{content[:24]}")
+    return notes
+
 
 def attachment_dir(user_id: int) -> Path:
     base = Path(os.getenv("MIND_DATA_DIR", "data")) / "attachments" / f"user_{user_id}"
@@ -288,8 +369,8 @@ def chat_messages(db: Database, text: str, day: str, name: str) -> list[dict]:
     return messages
 
 
-def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -> None:
-    """对话之外顺手把情绪、任务、流水记下来。"""
+def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -> list[str]:
+    """对话之外顺手把情绪、任务、流水记下来，返回记了什么。"""
     emotion = analyze_emotion(text)
     db.add_mood(
         day=day,
@@ -299,17 +380,26 @@ def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -
         confidence=emotion.confidence,
         source="chat",
     )
-    if any(h in text for h in TASK_HINTS):
-        parsed = parse_task_ai(text, llm)
-        if parsed and parsed.title and parsed.deadline:
-            db.add_task(
-                title=parsed.title,
-                duration_min=parsed.duration_min,
-                deadline=parsed.deadline,
-                priority=parsed.priority,
-            )
-    if any(k in text for k in LIFE_HINTS):
-        record_life(db, text, day)
+    notes: list[str] = []
+    if llm.available:
+        data = extract_with_llm(llm, text, day)
+        if data:
+            notes = apply_extraction(db, data, day)
+    if not notes:
+        if any(h in text for h in TASK_HINTS):
+            parsed = parse_task_ai(text, llm)
+            if parsed and parsed.title and parsed.deadline:
+                db.add_task(
+                    title=parsed.title,
+                    duration_min=parsed.duration_min,
+                    deadline=parsed.deadline,
+                    priority=parsed.priority,
+                )
+                notes.append(f"任务：{parsed.title}")
+        if any(k in text for k in LIFE_HINTS):
+            category = record_life(db, text, day)
+            notes.append(f"生活流水（{category}）")
+    return notes
 
 
 auth = get_auth()
@@ -572,7 +662,9 @@ if page == "对话":
                             holder.markdown(acc)
                     if acc.strip():
                         reply_parts.append(acc.strip())
-                        after_chat_side_effects(db, text, day, llm)
+                        notes = after_chat_side_effects(db, text, day, llm)
+                        if notes:
+                            reply_parts.append("已记下：" + "、".join(notes[:6]))
                     else:
                         result = Companion(db, llm).respond(text, day, name)
                         reply_parts.append(result["text"])
@@ -667,6 +759,65 @@ if page == "今日":
                     st.rerun()
 
     st.divider()
+    st.subheader("补记一笔")
+    with st.form("life_log_form", clear_on_submit=True):
+        lcol1, lcol2 = st.columns(2)
+        life_category = lcol1.selectbox(
+            "类别",
+            options=list(LIFE_CATEGORIES.keys()),
+            format_func=lambda k: LIFE_CATEGORIES[k],
+            key="life_category",
+        )
+        life_time = lcol2.time_input(
+            "时间",
+            value=datetime.now().time().replace(second=0, microsecond=0),
+            key="life_time",
+        )
+        life_content = st.text_input(
+            "内容",
+            placeholder="例：午饭吃了牛肉面 / 和室友聊了实习",
+            key="life_content",
+        )
+        life_amount = st.number_input(
+            "金额（元，只有花费需要填）",
+            min_value=0.0,
+            step=1.0,
+            format="%.2f",
+            key="life_amount",
+        )
+        with st.expander("补充细节（可选）"):
+            life_location = st.text_input("地点", placeholder="例：食堂、图书馆", key="life_location")
+            life_person = st.text_input("人物", placeholder="例：室友、一个人", key="life_person")
+        life_submit = st.form_submit_button("记一笔")
+    if life_submit:
+        if not life_content.strip():
+            st.error("内容不能为空。")
+        else:
+            db.add_life_log(
+                day,
+                life_time.strftime("%H:%M"),
+                life_category,
+                life_content.strip(),
+                life_amount if life_amount > 0 else None,
+                location=life_location.strip(),
+                person=life_person.strip(),
+            )
+            st.rerun()
+
+    st.markdown("**今天记下的**")
+    today_logs = db.list_life_logs(day)
+    if not today_logs:
+        st.info("今天还没有记录。可以直接在上面补一笔，或者在「对话」里说一句。")
+    for log_item in today_logs:
+        cols = st.columns([1, 1.2, 3.6, 0.8])
+        cols[0].caption(log_item["time"])
+        cols[1].markdown(LIFE_CATEGORIES.get(log_item["category"], log_item["category"]))
+        cols[2].markdown(log_item["content"])
+        if cols[3].button("删", key=f"life_del_{log_item['id']}"):
+            db.delete_life_log(log_item["id"])
+            st.rerun()
+
+    st.divider()
     st.subheader("今日时间线")
     rows = timeline(plan, events)
     if not rows:
@@ -732,139 +883,59 @@ if page == "今日":
             st.success(f"识别为：{result.label_zh}（置信度 {result.confidence:.2f}）")
             st.write(EMPATHY.get(result.label, EMPATHY["neutral"]))
 
-# ---------------- 生活流水 ----------------
-LIFE_CATEGORIES = {
-    "wake": "起床",
-    "meal": "三餐",
-    "sleep": "睡觉",
-    "spend": "花费",
-    "talk": "关键话",
-    "other": "其他",
-}
-
 if page == "记录":
-    st.subheader("生活流水")
-    st.caption(
-        "只记你自己的起床、三餐、睡觉、花费和关键话。"
-        "记录会进入晚间日记；不想写长日记时，记几笔流水就够了。"
+    st.subheader("记录")
+    st.caption("按时间段回看记下的生活流水。补记在「今日」页，聊天里说过的事会自动记到这里。")
+
+    RANGE_OPTIONS = {"近一周": 7, "近一月": 30, "近三月": 90, "近半年": 180}
+    picked = st.segmented_control(
+        "时间段",
+        options=list(RANGE_OPTIONS.keys()),
+        default="近一周",
+        key="log_range",
+        label_visibility="collapsed",
+        width="stretch",
     )
+    picked = picked or "近一周"
+    span_days = RANGE_OPTIONS[picked]
+    logs = db.list_life_logs(days=span_days)
 
-    with st.form("life_log_form", clear_on_submit=True):
-        lcol1, lcol2 = st.columns(2)
-        life_category = lcol1.selectbox(
-            "类别",
-            options=list(LIFE_CATEGORIES.keys()),
-            format_func=lambda k: LIFE_CATEGORIES[k],
-            key="life_category",
-        )
-        life_time = lcol2.time_input(
-            "时间",
-            value=datetime.now().time().replace(second=0, microsecond=0),
-            key="life_time",
-        )
-        life_content = st.text_input(
-            "内容",
-            placeholder="例：07:20 起床 / 午饭吃了牛肉面 / 和室友聊了实习 / 买咖啡 18 元",
-            key="life_content",
-        )
-        life_amount = st.number_input(
-            "金额（元，只有花费需要填）",
-            min_value=0.0,
-            step=1.0,
-            format="%.2f",
-            key="life_amount",
-        )
-        with st.expander("补充细节（可选：地点 / 人物 / 起因 / 经过 / 结果）"):
-            life_location = st.text_input("地点", placeholder="例：食堂、图书馆、宿舍", key="life_location")
-            life_person = st.text_input("人物", placeholder="例：室友、同学、一个人", key="life_person")
-            life_cause = st.text_input("起因", placeholder="例：临时通知要交材料", key="life_cause")
-            life_process = st.text_input("经过", placeholder="例：先找模板，再改了两版", key="life_process")
-            life_result = st.text_input("结果", placeholder="例：发过去了，等回复", key="life_result")
-        life_submit = st.form_submit_button("记一笔")
-    if life_submit:
-        if not life_content.strip():
-            st.error("内容不能为空。")
-        else:
-            db.add_life_log(
-                day,
-                life_time.strftime("%H:%M"),
-                life_category,
-                life_content.strip(),
-                life_amount if life_amount > 0 else None,
-                location=life_location.strip(),
-                person=life_person.strip(),
-                cause=life_cause.strip(),
-                process=life_process.strip(),
-                result=life_result.strip(),
-            )
-            st.success(f"已记录到 {day}。")
-            st.rerun()
-    st.caption(f"记录日期：{day}（可在左侧切换）")
-
-    life_stats = db.get_life_stats(day)
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("起床", life_stats["wake"] or "未记")
-    m2.metric("三餐", f"{life_stats['meals']} 餐")
-    m3.metric("今日花费", f"¥{life_stats['spend']:.2f}")
-    m4.metric("睡觉", life_stats["sleep"] or "未记")
-
-    st.markdown("**当天流水**")
-    life_logs_today = db.list_life_logs(day)
-    if not life_logs_today:
-        st.info("今天还没有记录。起床、吃饭、花销都可以各记一笔。")
-    for log in life_logs_today:
-        with st.container(border=True):
-            cols = st.columns([1, 1.1, 3.2, 1.1, 0.8])
-            cols[0].markdown(f"**{log['time']}**")
-            cols[1].markdown(LIFE_CATEGORIES.get(log["category"], log["category"]))
-            cols[2].markdown(log["content"])
-            detail_text = " · ".join(
-                f"{label}：{log.get(key)}"
-                for key, label in [
-                    ("location", "地点"),
-                    ("person", "人物"),
-                    ("cause", "起因"),
-                    ("process", "经过"),
-                    ("result", "结果"),
-                ]
-                if (log.get(key) or "").strip()
-            )
-            if detail_text:
-                cols[2].caption(detail_text)
-            amount_text = f"¥{float(log['amount']):.2f}" if log.get("amount") else ""
-            cols[3].caption(amount_text)
-            if cols[4].button("删除", key=f"life_del_{log['id']}"):
-                db.delete_life_log(log["id"])
-                st.rerun()
-
-    st.divider()
-    st.markdown("**近 7 天花费**")
-    life_7 = db.list_life_logs(days=7)
-    spend_rows = [
-        {"date": x["date"], "amount": float(x["amount"] or 0)}
-        for x in life_7
-        if float(x["amount"] or 0) > 0
-    ]
-    if not spend_rows:
-        st.info("近 7 天还没有花费记录。")
+    if not logs:
+        st.info(f"{picked}还没有记录。")
     else:
-        sdf = pd.DataFrame(spend_rows).groupby("date", as_index=False)["amount"].sum()
-        st.bar_chart(sdf.set_index("date")["amount"])
-        st.caption(f"近 7 天合计：¥{sdf['amount'].sum():.2f}")
+        total_spend = sum(float(x["amount"] or 0) for x in logs)
+        active_days = len({x["date"] for x in logs})
+        c1, c2, c3 = st.columns(3)
+        c1.metric("记录条数", len(logs))
+        c2.metric("有记录天数", active_days)
+        c3.metric("花费合计", f"¥{total_spend:.0f}")
 
-    talk_logs = [x for x in life_7 if x["category"] == "talk"]
-    sleep_logs = [x for x in life_7 if x["category"] == "sleep"]
-    st.markdown("**近 7 天关键话与睡眠**")
-    if not talk_logs and not sleep_logs:
-        st.info("还没有关键话或睡觉记录。")
-    if talk_logs:
-        st.markdown("*关键话*")
-        for x in talk_logs[-5:]:
-            st.write(f"- {x['date']} {x['time']}：{x['content']}")
-    if sleep_logs:
-        st.markdown("*睡觉*")
-        for x in sleep_logs[-5:]:
-            st.write(f"- {x['date']} {x['time']}：{x['content']}")
+        table = pd.DataFrame(
+            [
+                {
+                    "日期": x["date"],
+                    "时间": x["time"],
+                    "类别": LIFE_CATEGORIES.get(x["category"], x["category"]),
+                    "内容": x["content"],
+                    "金额": float(x["amount"]) if x["amount"] else None,
+                    "地点": x.get("location") or "",
+                    "人物": x.get("person") or "",
+                }
+                for x in logs
+            ]
+        )
+        st.dataframe(table, hide_index=True)
+
+        spend_rows = [
+            {"日期": x["date"], "金额": float(x["amount"] or 0)}
+            for x in logs
+            if float(x["amount"] or 0) > 0
+        ]
+        if spend_rows:
+            st.markdown("**花费趋势**")
+            sdf = pd.DataFrame(spend_rows).groupby("日期", as_index=False)["金额"].sum()
+            st.bar_chart(sdf.set_index("日期")["金额"])
+            st.caption(f"{picked}合计：¥{sdf['金额'].sum():.2f}")
 
 # ---------------- 任务与日程 ----------------
 if page == "任务":
