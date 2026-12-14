@@ -529,10 +529,6 @@ else:
     st.sidebar.info("离线模式：规则 + 本地情绪分类器，数据不出本机")
 
 st.sidebar.divider()
-if st.sidebar.button("载入示例数据（仅演示用）"):
-    db.reset_and_seed(selected_date)
-    reset_chat_state()
-    st.rerun()
 with st.sidebar.expander("清空我的数据"):
     st.caption("删除任务、流水、情绪、日记和对话，账号保留，不能撤销。")
     if st.button("确认清空", key="wipe_my_data"):
@@ -1382,13 +1378,12 @@ if page == "我的":
     st.text_area("可直接复制、修改", AI_USAGE_TEMPLATE, height=320)
 
     st.divider()
-    st.markdown("**重置数据**")
-    confirm = st.checkbox("我确认要清空本机所有任务、情绪、日记与打卡记录")
-    if st.button("清空并重置示例数据", disabled=not confirm):
-        db.reset_and_seed(selected_date)
-        st.session_state.chat_history = []
-        st.session_state.parsed = None
-        st.session_state.review_text = ""
+    st.markdown("**清空数据**")
+    confirm = st.checkbox("我确认要清空这个账号的全部任务、流水、情绪、日记与打卡记录")
+    if st.button("清空我的数据", disabled=not confirm, key="wipe_all_settings"):
+        db.clear_all()
+        reset_chat_state()
+        st.success("已清空，账号保留。")
         st.rerun()
 
     st.caption(SAFETY_DISCLAIMER)
