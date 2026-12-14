@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import extra_streamlit_components as stx
@@ -161,6 +162,20 @@ def reset_chat_state() -> None:
     st.session_state.quick_mood_reply = ""
 
 
+def now_local() -> datetime:
+    """优先用浏览器时区（手机真实时间），取不到再退回服务器时间。"""
+    try:
+        tz_name = st.context.timezone
+    except Exception:
+        tz_name = None
+    if tz_name:
+        try:
+            return datetime.now(ZoneInfo(tz_name))
+        except Exception:
+            pass
+    return datetime.now()
+
+
 def show_text(text: str) -> None:
     st.markdown((text or "").replace("\n", "  \n"))
 
@@ -278,7 +293,7 @@ def apply_extraction(db: Database, data: dict, day: str) -> list[str]:
             amount = None
         db.add_life_log(
             day=day,
-            time_str=(item.get("time") or datetime.now().strftime("%H:%M"))[:5],
+            time_str=(item.get("time") or now_local().strftime("%H:%M"))[:5],
             category=category,
             content=content[:200],
             amount=amount,
@@ -295,7 +310,7 @@ def attachment_dir(user_id: int) -> Path:
 
 def save_attachment(user_id: int, name: str, data: bytes) -> str:
     suffix = Path(name).suffix.lower() or ".jpg"
-    target = attachment_dir(user_id) / f"{datetime.now():%Y%m%d%H%M%S%f}{suffix}"
+    target = attachment_dir(user_id) / f"{now_local():%Y%m%d%H%M%S%f}{suffix}"
     target.write_bytes(data)
     return str(target)
 
@@ -320,7 +335,7 @@ def record_life(db: Database, text: str, day: str, content: str | None = None) -
     category = guess_category(text)
     db.add_life_log(
         day=day,
-        time_str=datetime.now().strftime("%H:%M"),
+        time_str=now_local().strftime("%H:%M"),
         category=category,
         content=(content or text)[:200],
     )
@@ -374,7 +389,7 @@ def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -
     emotion = analyze_emotion(text)
     db.add_mood(
         day=day,
-        time_str=datetime.now().strftime("%H:%M"),
+        time_str=now_local().strftime("%H:%M"),
         text=text,
         label=emotion.label,
         confidence=emotion.confidence,
@@ -503,8 +518,8 @@ db = get_user_db(user["id"], str(auth.db_path_for(user)))
 st.sidebar.title("理理")
 st.sidebar.caption("理清思路，安安心心 · 课程作品")
 st.sidebar.caption(f"账号：{user['username']} · {user['display_name']}")
-selected_date = st.sidebar.date_input("查看日期", value=date.today())
-selected_date = selected_date or date.today()
+selected_date = st.sidebar.date_input("查看日期", value=now_local().date())
+selected_date = selected_date or now_local().date()
 day = selected_date.isoformat()
 
 name = user["display_name"]
@@ -680,7 +695,7 @@ if page == "对话":
 # ---------------- 今日 ----------------
 if page == "今日":
     if selected_date == date.today():
-        reminder = current_reminder(datetime.now(), memories)
+        reminder = current_reminder(now_local(), memories)
         if reminder:
             with st.container(border=True):
                 rcol1, rcol2 = st.columns([5, 1])
@@ -720,7 +735,7 @@ if page == "今日":
     st.divider()
     st.subheader("快捷记生活流水")
     with st.container(border=True):
-        qnow = datetime.now().strftime("%H:%M")
+        qnow = now_local().strftime("%H:%M")
         st.caption(f"一键记下当前时间（{qnow}），记录到 {day}；详细内容可以到“生活流水”页补。")
         q1, q2, q3 = st.columns(3)
         if q1.button("起床了", key="quick_wake"):
@@ -766,7 +781,7 @@ if page == "今日":
         )
         life_time = lcol2.time_input(
             "时间",
-            value=datetime.now().time().replace(second=0, microsecond=0),
+            value=now_local().time().replace(second=0, microsecond=0),
             key="life_time",
         )
         life_content = st.text_input(
@@ -871,7 +886,7 @@ if page == "今日":
     quick_mood = st.text_input("一句话记录，例如：有点焦虑，但还能撑住", key="quick_mood_text")
     if st.button("记录并回应", key="quick_mood_btn") and quick_mood.strip():
         result = analyze_emotion(quick_mood)
-        db.add_mood(day, datetime.now().strftime("%H:%M"), quick_mood, result.label, result.confidence, "quick")
+        db.add_mood(day, now_local().strftime("%H:%M"), quick_mood, result.label, result.confidence, "quick")
         safety = check_safety(quick_mood)
         if safety.level != "none":
             st.error(safety.message)
