@@ -104,6 +104,16 @@ class Database:
                 new_label TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                kind TEXT DEFAULT '',
+                image TEXT DEFAULT '',
+                source_text TEXT DEFAULT ''
+            );
             """
         )
         self._migrate_life_logs()
@@ -338,6 +348,43 @@ class Database:
             (start,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- 对话 ----------
+    def add_chat(
+        self,
+        role: str,
+        content: str,
+        day: str | None = None,
+        kind: str = "",
+        image: str = "",
+        source_text: str = "",
+    ) -> int:
+        now = datetime.now()
+        cur = self.conn.execute(
+            "INSERT INTO chat_messages(day, ts, role, content, kind, image, source_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                day or now.date().isoformat(),
+                now.strftime("%Y-%m-%d %H:%M"),
+                role,
+                content,
+                kind,
+                image,
+                source_text,
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def list_chat(self, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def clear_chat(self) -> None:
+        self.conn.execute("DELETE FROM chat_messages")
+        self.conn.commit()
 
     # ---------- 日记 ----------
     def save_diary(self, day: str, content: str) -> None:

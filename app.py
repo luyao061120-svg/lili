@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 import extra_streamlit_components as stx
 import pandas as pd
@@ -22,15 +23,66 @@ from agent.parser import parse_task_ai
 from agent.reminders import current_reminder, mark_shown, reminder_times
 from agent.safety import SAFETY_DISCLAIMER, check_safety
 from agent.scheduler import plan_day, timeline, window_from_memories
+from agent.vision import VisionClient
 
-st.set_page_config(page_title="理理", layout="wide")
+st.set_page_config(page_title="理理", page_icon="static/icon-192.png", layout="wide")
 
 st.markdown(
     """
     <style>
-      .block-container { padding-top: 2rem; }
+      /* 隐藏 Streamlit 自带的顶栏、菜单和页脚，让页面更像一个 App */
+      header[data-testid="stHeader"] { display: none; }
+      #MainMenu { visibility: hidden; }
+      footer { visibility: hidden; }
+      .block-container {
+          padding-top: 0.9rem;
+          padding-bottom: 96px;
+          padding-left: 1rem;
+          padding-right: 1rem;
+          max-width: 760px;
+      }
       [data-testid="stMetricValue"] { font-size: 1.5rem; }
       .soft-card { border: 1px solid #e6e6e6; border-radius: 14px; padding: 16px 18px; background: #fafafa; }
+
+      /* iOS 上输入框字号小于 16px 会自动放大页面，这里固定为 16px */
+      input, textarea, [contenteditable="true"] { font-size: 16px !important; }
+
+      /* 底部导航 */
+      .st-key-bottom_nav {
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          z-index: 999;
+          background: #ffffff;
+          border-top: 1px solid #ececec;
+          padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+          box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04);
+      }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] > label { display: none; }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] > div { width: 100%; gap: 0 !important; }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] button {
+          flex: 1 1 0;
+          min-width: 0;
+          border: none !important;
+          background: transparent !important;
+          padding: 8px 2px !important;
+          justify-content: center;
+      }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] button p {
+          font-size: 12px;
+          white-space: nowrap;
+          color: #6b6b6b;
+      }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] button[data-selected="true"] p {
+          color: #2F6F63;
+          font-weight: 600;
+      }
+
+      /* 对话页：气泡更紧凑 */
+      [data-testid="stChatMessage"] { padding: 0.2rem 0; }
+      [data-testid="stChatMessageContent"] p { margin-bottom: 0.2rem; }
+      .chat-time { font-size: 11px; color: #9a9a9a; margin-top: 2px; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -68,8 +120,6 @@ def get_auth() -> AuthManager:
 @st.cache_resource
 def get_user_db(user_id: int, path: str) -> Database:
     db = Database(path)
-    if db.is_empty():
-        db.seed_demo(date.today())
     return db
 
 
@@ -125,6 +175,76 @@ def add_and_schedule(
 def save_plan(db: Database, plan: dict) -> None:
     for a in plan.get("assignments", []):
         db.update_task_schedule(a["task_id"], a["start"], a["end"])
+
+
+LIFE_HINTS = {
+    "吃": "餐饮", "饭": "餐饮", "外卖": "餐饮", "咖啡": "餐饮", "奶茶": "餐饮",
+    "买": "开销", "花": "开销", "付": "开销", "元": "开销",
+    "见": "社交", "聊": "社交", "约": "社交",
+}
+TASK_HINTS = ["截止", "提交", "要交", "ddl", "DDL", "作业", "报告", "周报", "开会", "面试", "预约"]
+
+
+def attachment_dir(user_id: int) -> Path:
+    base = Path(os.getenv("MIND_DATA_DIR", "data")) / "attachments" / f"user_{user_id}"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def save_attachment(user_id: int, name: str, data: bytes) -> str:
+    suffix = Path(name).suffix.lower() or ".jpg"
+    target = attachment_dir(user_id) / f"{datetime.now():%Y%m%d%H%M%S%f}{suffix}"
+    target.write_bytes(data)
+    return str(target)
+
+
+def vision_client() -> VisionClient:
+    key = st.session_state.get("vision_key", "")
+    if not key:
+        key = os.getenv("VISION_API_KEY", "")
+    if not key:
+        try:
+            key = st.secrets.get("VISION_API_KEY", "")
+        except Exception:
+            key = ""
+    return VisionClient(key or None)
+
+
+def guess_category(text: str) -> str:
+    return next((v for k, v in LIFE_HINTS.items() if k in text), "日常")
+
+
+def record_life(db: Database, text: str, day: str, content: str | None = None) -> str:
+    category = guess_category(text)
+    db.add_life_log(
+        day=day,
+        time_str=datetime.now().strftime("%H:%M"),
+        category=category,
+        content=(content or text)[:200],
+    )
+    return category
+
+
+def auto_record_from_text(db: Database, text: str, day: str, llm: LLMClient) -> list[str]:
+    """把从截图里读到的内容记成生活流水/任务，只做保守判断。"""
+    notes: list[str] = []
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if not lines:
+        return notes
+    content = "；".join(lines[:6])[:200]
+    category = record_life(db, text, day, content)
+    notes.append(f"生活流水（{category}）：{content[:40]}…")
+    if any(h in text for h in TASK_HINTS):
+        parsed = parse_task_ai(content, llm)
+        if parsed and parsed.title:
+            db.add_task(
+                title=parsed.title,
+                duration_min=parsed.duration_min,
+                deadline=parsed.deadline,
+                priority=parsed.priority,
+            )
+            notes.append(f"任务：{parsed.title}")
+    return notes
 
 
 auth = get_auth()
@@ -248,7 +368,7 @@ else:
     st.sidebar.info("离线模式：规则 + 本地情绪分类器，数据不出本机")
 
 st.sidebar.divider()
-if st.sidebar.button("重置并载入示例数据"):
+if st.sidebar.button("载入示例数据（仅演示用）"):
     db.reset_and_seed(selected_date)
     reset_chat_state()
     st.rerun()
@@ -282,14 +402,99 @@ done_today = sum(1 for t in today_tasks if t["status"] == "done")
 completion = (done_today / len(today_tasks)) if today_tasks else 0.0
 
 st.title("理理")
-st.caption("理清思路，安安心心：把任务、情绪、复盘放在同一个地方，先安排，再执行，晚上如实记录。")
 
-tab_today, tab_life, tab_tasks, tab_mood, tab_diary, tab_review, tab_settings = st.tabs(
-    ["今日", "生活流水", "任务与日程", "情绪陪伴", "晚间日记", "周复盘", "设置与说明"]
-)
+nav_box = st.container(key="bottom_nav")
+with nav_box:
+    page = st.segmented_control(
+        "导航",
+        options=["对话", "今日", "任务", "记录", "我的"],
+        default="对话",
+        key="page_nav",
+        label_visibility="collapsed",
+    )
+page = page or "对话"
+
+# ---------------- 对话 ----------------
+if page == "对话":
+    st.caption("直接说话，或者发截图。截图里的时间、花费和要做的事，我会自动记到对应页面。")
+
+    history = db.list_chat(limit=80)
+    if not history:
+        st.info(
+            "还没有对话。可以说“今天上午上课，下午写作业”，"
+            "也可以发一张聊天截图，我来读里面的信息。"
+        )
+
+    for msg in history:
+        avatar = "🧑" if msg["role"] == "user" else "static/icon-192.png"
+        with st.chat_message(msg["role"], avatar=avatar):
+            if msg.get("image"):
+                img_path = Path(msg["image"])
+                if img_path.exists():
+                    st.image(str(img_path), width=220)
+            if msg.get("content"):
+                st.markdown(msg["content"])
+            st.markdown(f'<div class="chat-time">{msg["ts"]}</div>', unsafe_allow_html=True)
+
+    submitted = st.chat_input(
+        "和理理说点什么",
+        accept_file=True,
+        file_type=["png", "jpg", "jpeg", "webp"],
+        max_upload_size=10,
+    )
+    if submitted:
+        text = (submitted.text or "").strip()
+        files = list(submitted.files or [])
+        if text or files:
+            user_img = ""
+            extracted: list[str] = []
+            vc = vision_client()
+            for f in files:
+                data = f.getvalue() if hasattr(f, "getvalue") else f.read()
+                path = save_attachment(user["id"], f.name, data)
+                if not user_img:
+                    user_img = path
+                if vc.available:
+                    desc = vc.describe(data, mime=f.type or "image/jpeg")
+                    if desc:
+                        extracted.append(desc)
+            db.add_chat(
+                "user",
+                text or "（发了一张图片）",
+                day,
+                image=user_img,
+            )
+
+            reply_parts: list[str] = []
+            if extracted:
+                joined = "\n".join(extracted)
+                preview = joined[:300] + ("…" if len(joined) > 300 else "")
+                notes = auto_record_from_text(db, joined, day, llm)
+                block = f"我从图里读到：\n\n{preview}"
+                if notes:
+                    block += "\n\n已经记好：\n" + "\n".join(f"- {n}" for n in notes)
+                reply_parts.append(block)
+            elif files:
+                reply_parts.append(
+                    "图片我收到了，但还没配置图片识别。"
+                    "去「我的 → 设置」里填一个智谱 GLM-4V 的 Key，我就能读图里的内容。"
+                )
+
+            if text:
+                result = Companion(db, llm).respond(text, day, name)
+                reply_parts.append(result["text"])
+                if result["type"] in ("emotion", "chat", "task_added", "checkin"):
+                    if any(k in text for k in LIFE_HINTS):
+                        category = record_life(db, text, day)
+                        reply_parts.append(f"顺手记进生活流水了（{category}）。")
+            elif not files:
+                reply_parts.append("我在。你可以直接说今天发生了什么，或者发一张截图。")
+
+            db.add_chat("assistant", "\n\n".join(reply_parts), day)
+            st.rerun()
 
 # ---------------- 今日 ----------------
-with tab_today:
+if page == "今日":
     if selected_date == date.today():
         reminder = current_reminder(datetime.now(), memories)
         if reminder:
@@ -300,28 +505,7 @@ with tab_today:
                     mark_shown(db, reminder)
                     st.rerun()
 
-    st.subheader("和它说一句")
-    with st.container(border=True):
-        st.caption("不用找菜单，直接在这里说。比如：“今天特别累，但论文推进了一点”或“提醒我明天18点前发周报”。")
-        with st.form("today_chat_form", clear_on_submit=True):
-            today_prompt = st.text_input(
-                "对话输入",
-                placeholder="今天想对它说什么？",
-                label_visibility="collapsed",
-            )
-            sent = st.form_submit_button("发送")
-        if sent and today_prompt.strip():
-            companion = Companion(db, llm)
-            result = companion.respond(today_prompt, day, name)
-            st.session_state.chat_history.append({"role": "user", "content": today_prompt})
-            st.session_state.chat_history.append(
-                {"role": "assistant", "content": result["text"], "type": result["type"]}
-            )
-            if result["type"] in ("crisis", "diagnosis"):
-                st.error(result["text"])
-            else:
-                st.info(result["text"])
-            st.caption("这段对话也会同步到“情绪陪伴”页。")
+    st.caption("想聊天或发截图，去底部的「对话」。")
 
     left, right = st.columns([2, 1])
     with left:
@@ -455,7 +639,7 @@ LIFE_CATEGORIES = {
     "other": "其他",
 }
 
-with tab_life:
+if page == "记录":
     st.subheader("生活流水")
     st.caption(
         "只记你自己的起床、三餐、睡觉、花费和关键话。"
@@ -580,7 +764,7 @@ with tab_life:
             st.write(f"- {x['date']} {x['time']}：{x['content']}")
 
 # ---------------- 任务与日程 ----------------
-with tab_tasks:
+if page == "任务":
     st.subheader("任务与日程")
     st.caption("排程规则：固定日程 + 睡眠边界 + 截止时间 + 优先级；先排高优先级和临近截止的任务，再填零碎空档。")
 
@@ -757,34 +941,16 @@ with tab_tasks:
                     st.rerun()
 
 # ---------------- 情绪陪伴 ----------------
-with tab_mood:
+if page == "记录":
     st.subheader("情绪陪伴")
     st.caption("它识别的是语言里的情绪线索，不是诊断。置信度低时会保留判断，不把猜测说成事实。")
 
-    history_box = st.container()
-    with history_box:
-        if not st.session_state.chat_history:
-            st.info("你可以说：“今天特别累，但论文推进了一点”，或者“事情太多，我有点慌”。")
-        for msg in st.session_state.chat_history:
-            with st.chat_message(msg["role"]):
-                if msg.get("type") in ("crisis", "diagnosis"):
-                    st.error(msg["content"])
-                else:
-                    st.markdown(msg["content"])
-
-    prompt = st.chat_input("说说现在的感受，或者让我帮你安排今天")
-    if prompt:
-        companion = Companion(db, llm)
-        result = companion.respond(prompt, day, name)
-        st.session_state.chat_history.append({"role": "user", "content": prompt})
-        st.session_state.chat_history.append(
-            {"role": "assistant", "content": result["text"], "type": result["type"]}
-        )
-        st.rerun()
+    moods_7 = db.list_moods(days=7)
+    if not moods_7:
+        st.info("还没有情绪记录。在底部的「对话」里说一句今天的心情，这里就会有记录。")
 
     st.divider()
     st.markdown("**最近 7 天情绪轨迹**")
-    moods_7 = db.list_moods(days=7)
     if not moods_7:
         st.info("还没有情绪记录。")
     else:
@@ -827,7 +993,7 @@ with tab_mood:
     st.caption(SAFETY_DISCLAIMER)
 
 # ---------------- 晚间日记 ----------------
-with tab_diary:
+if page == "我的":
     st.subheader("晚间日记")
     st.caption("日记只根据当天的任务、打卡和情绪记录生成；没有记录时，它会明确说“没有足够记录”，不会编。")
     if st.button("生成 / 刷新今日日记", key="gen_diary"):
@@ -859,7 +1025,7 @@ with tab_diary:
             st.divider()
 
 # ---------------- 周复盘 ----------------
-with tab_review:
+if page == "我的":
     st.subheader("周复盘")
     stats = db.get_weekly_stats(7)
     c1, c2, c3, c4 = st.columns(4)
@@ -886,7 +1052,7 @@ with tab_review:
         st.bar_chart(cdf.groupby("date").size())
 
 # ---------------- 设置与说明 ----------------
-with tab_settings:
+if page == "我的":
     st.subheader("设置与说明")
     st.markdown(
         """
@@ -955,6 +1121,27 @@ with tab_settings:
                 st.error(f"连接失败：{test_client.last_error or '未知错误'}")
     if llm.last_error:
         st.caption(f"最近一次 API 调用失败：{llm.last_error}")
+
+    st.divider()
+    st.markdown("**图片识别 Key（可选）**")
+    st.caption(
+        "发截图给我读内容需要多模态模型。智谱 GLM-4V-Flash 有免费额度，"
+        "在 open.bigmodel.cn 注册后创建 Key 填在这里即可。"
+    )
+    vision_input = st.text_input(
+        "视觉模型 Key",
+        value=st.session_state.get("vision_key", ""),
+        type="password",
+        key="vision_key_input",
+        help="只保存在当前浏览器会话，不写入数据库；默认使用 glm-4v-flash。",
+    )
+    if st.button("保存图片识别 Key", key="save_vision_key"):
+        st.session_state.vision_key = vision_input.strip()
+        if st.session_state.vision_key:
+            st.success("已保存，可以直接在对话页发截图。")
+        else:
+            st.info("已清空。")
+        st.rerun()
 
     st.divider()
     st.markdown("**作息与督促风格**")
