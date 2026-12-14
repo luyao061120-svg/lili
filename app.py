@@ -36,6 +36,12 @@ st.markdown(
       [data-testid="stDecoration"] { display: none; }
       #MainMenu { visibility: hidden; }
       footer { visibility: hidden; }
+      [data-testid="stSidebarCollapsedControl"] {
+          display: flex !important;
+          visibility: visible !important;
+          width: 2.75rem !important;
+          height: 2.75rem !important;
+      }
       .block-container {
           padding-top: 0.9rem;
           padding-bottom: 96px;
@@ -61,15 +67,17 @@ st.markdown(
           padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
           box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04);
       }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] {
+          width: 100% !important;
+      }
       .st-key-bottom_nav [data-testid="stButtonGroup"] > label { display: none; }
       .st-key-bottom_nav [data-testid="stButtonGroup"] > div {
           display: flex;
-          width: 100%;
+          width: 100% !important;
           gap: 0 !important;
       }
       .st-key-bottom_nav [data-testid="stButtonGroup"] button {
           flex: 1 1 0;
-          width: 0;
           min-width: 0;
           min-height: 46px;
           border: none !important;
@@ -430,6 +438,7 @@ with nav_box:
         default="对话",
         key="page_nav",
         label_visibility="collapsed",
+        width="stretch",
     )
 page = page or "对话"
 
