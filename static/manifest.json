@@ -1,0 +1,13 @@
+{
+  "name": "理理",
+  "short_name": "理理",
+  "description": "理清思路，安安心心",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#2F6F63",
+  "theme_color": "#2F6F63",
+  "icons": [
+    { "src": "/app/static/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/app/static/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
