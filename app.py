@@ -917,7 +917,7 @@ if page == "记录":
                     "时间": x["time"],
                     "类别": LIFE_CATEGORIES.get(x["category"], x["category"]),
                     "内容": x["content"],
-                    "金额": float(x["amount"]) if x["amount"] else None,
+                    "金额": f"{float(x['amount']):.0f}" if x["amount"] else "",
                     "地点": x.get("location") or "",
                     "人物": x.get("person") or "",
                 }
