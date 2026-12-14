@@ -1,3 +1,4 @@
+import json
 import os
 
 import requests
@@ -61,6 +62,45 @@ class LLMClient:
         except Exception as exc:  # 网络/额度/格式问题都降级到规则
             self.last_error = f"{type(exc).__name__}: {exc}"
             return None
+
+    def chat_stream(self, messages: list[dict], temperature: float = 0.7, timeout: int = 60):
+        """流式返回回复片段；没有 Key 或失败时什么都不产出。"""
+        if not self.available:
+            return
+        try:
+            with requests.post(
+                self.base_url,
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "stream": True,
+                },
+                timeout=timeout,
+                stream=True,
+            ) as resp:
+                resp.raise_for_status()
+                for raw in resp.iter_lines(decode_unicode=True):
+                    if not raw or not raw.startswith("data:"):
+                        continue
+                    data = raw[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                        delta = chunk["choices"][0].get("delta", {})
+                        piece = delta.get("content") or ""
+                    except Exception:
+                        continue
+                    if piece:
+                        yield piece
+            self.last_error = ""
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
 
     def decompose_goal(
         self, goal: str, deadline: str, daily_minutes: int, today: str

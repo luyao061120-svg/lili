@@ -220,7 +220,7 @@ def save_attachment(user_id: int, name: str, data: bytes) -> str:
 
 
 def vision_client() -> VisionClient:
-    key = st.session_state.get("vision_key", "")
+    key = st.session_state.get("vision_key", "") or st.session_state.get("glm_key", "")
     if not key:
         key = os.getenv("VISION_API_KEY", "")
     if not key:
@@ -268,6 +268,50 @@ def auto_record_from_text(db: Database, text: str, day: str, llm: LLMClient) -> 
     return notes
 
 
+def chat_messages(db: Database, text: str, day: str, name: str) -> list[dict]:
+    tasks = db.list_tasks()
+    pending = [t for t in tasks if t["status"] == "pending"]
+    moods = db.list_moods(day)
+    mood_hint = EMOTION_LABELS.get(moods[-1]["label"], "") if moods else ""
+    system = (
+        f"你是「理理」，一个温和、克制的日程陪伴助手，正在和{name}聊天。今天是 {day}。"
+        f"当前还有 {len(pending)} 件待办。"
+        + (f"对方最近的情绪偏向{mood_hint}。" if mood_hint else "")
+        + "要求：先用一句话回应对方说的内容，再给一个很小的下一步或问题；"
+        "语气自然、像朋友说话，不要列清单，不要用敬语堆砌；"
+        "回复控制在 120 个汉字以内；不做心理诊断，不编造对方没说过的事实。"
+    )
+    messages = [{"role": "system", "content": system}]
+    for m in db.list_chat(limit=12):
+        if m["role"] in ("user", "assistant"):
+            messages.append({"role": m["role"], "content": m["content"]})
+    return messages
+
+
+def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -> None:
+    """对话之外顺手把情绪、任务、流水记下来。"""
+    emotion = analyze_emotion(text)
+    db.add_mood(
+        day=day,
+        time_str=datetime.now().strftime("%H:%M"),
+        text=text,
+        label=emotion.label,
+        confidence=emotion.confidence,
+        source="chat",
+    )
+    if any(h in text for h in TASK_HINTS):
+        parsed = parse_task_ai(text, llm)
+        if parsed and parsed.title and parsed.deadline:
+            db.add_task(
+                title=parsed.title,
+                duration_min=parsed.duration_min,
+                deadline=parsed.deadline,
+                priority=parsed.priority,
+            )
+    if any(k in text for k in LIFE_HINTS):
+        record_life(db, text, day)
+
+
 auth = get_auth()
 cookie_manager = stx.CookieManager(key="cookie_manager")
 
@@ -279,6 +323,7 @@ for key, value in {
     "user": None,
     "session_token": None,
     "personal_api_key": "",
+    "glm_key": "",
 }.items():
     if key not in st.session_state:
         st.session_state[key] = value
@@ -377,11 +422,16 @@ server_key = server_api_key()
 personal_key = st.session_state.get("personal_api_key", "")
 personal_base = st.session_state.get("personal_api_base", "")
 personal_model = st.session_state.get("personal_model", "")
-llm = LLMClient(
-    personal_key or server_key,
-    model=personal_model or None,
-    base_url=personal_base or None,
-)
+glm_key = st.session_state.get("glm_key", "")
+GLM_CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+if glm_key and not personal_base:
+    llm = LLMClient(glm_key, model=personal_model or "glm-4-flash", base_url=GLM_CHAT_URL)
+else:
+    llm = LLMClient(
+        personal_key or server_key,
+        model=personal_model or None,
+        base_url=personal_base or None,
+    )
 if llm.available:
     source = "个人 Key" if personal_key else "服务端 Key"
     st.sidebar.success(f"API 已连接（{source}）")
@@ -408,6 +458,8 @@ if st.sidebar.button("退出登录"):
     st.session_state.user = None
     st.session_state.session_token = None
     st.session_state.personal_api_key = ""
+    st.session_state.glm_key = ""
+    st.session_state.vision_key = ""
     reset_chat_state()
     st.rerun()
 st.sidebar.caption(
@@ -509,12 +561,28 @@ if page == "对话":
                 )
 
             if text:
-                result = Companion(db, llm).respond(text, day, name)
-                reply_parts.append(result["text"])
-                if result["type"] in ("emotion", "chat", "task_added", "checkin"):
-                    if any(k in text for k in LIFE_HINTS):
-                        category = record_life(db, text, day)
-                        reply_parts.append(f"顺手记进生活流水了（{category}）。")
+                if llm.available:
+                    with st.chat_message("user", avatar="🧑"):
+                        st.markdown(text)
+                    with st.chat_message("assistant", avatar="static/icon-192.png"):
+                        holder = st.empty()
+                        acc = ""
+                        for piece in llm.chat_stream(chat_messages(db, text, day, name)):
+                            acc += piece
+                            holder.markdown(acc)
+                    if acc.strip():
+                        reply_parts.append(acc.strip())
+                        after_chat_side_effects(db, text, day, llm)
+                    else:
+                        result = Companion(db, llm).respond(text, day, name)
+                        reply_parts.append(result["text"])
+                else:
+                    result = Companion(db, llm).respond(text, day, name)
+                    reply_parts.append(result["text"])
+                    if result["type"] in ("emotion", "chat", "task_added", "checkin"):
+                        if any(k in text for k in LIFE_HINTS):
+                            category = record_life(db, text, day)
+                            reply_parts.append(f"顺手记进生活流水了（{category}）。")
             elif not files:
                 reply_parts.append("我在。你可以直接说今天发生了什么，或者发一张截图。")
 
@@ -1158,22 +1226,23 @@ if page == "我的":
         st.caption(f"最近一次 API 调用失败：{llm.last_error}")
 
     st.divider()
-    st.markdown("**图片识别 Key（可选）**")
+    st.markdown("**智谱 Key（对话 + 读图）**")
     st.caption(
-        "发截图给我读内容需要多模态模型。智谱 GLM-4V-Flash 有免费额度，"
-        "在 open.bigmodel.cn 注册后创建 Key 填在这里即可。"
+        "填一个 Key，对话会用 glm-4-flash，发图会用 glm-4v-flash，两个都有免费额度。"
+        "在 open.bigmodel.cn 的「API Keys」里创建。"
     )
-    vision_input = st.text_input(
-        "视觉模型 Key",
-        value=st.session_state.get("vision_key", ""),
+    glm_input = st.text_input(
+        "智谱 API Key",
+        value=st.session_state.get("glm_key", ""),
         type="password",
-        key="vision_key_input",
-        help="只保存在当前浏览器会话，不写入数据库；默认使用 glm-4v-flash。",
+        key="glm_key_input",
+        help="只保存在当前浏览器会话，不写入数据库。",
     )
-    if st.button("保存图片识别 Key", key="save_vision_key"):
-        st.session_state.vision_key = vision_input.strip()
-        if st.session_state.vision_key:
-            st.success("已保存，可以直接在对话页发截图。")
+    if st.button("保存智谱 Key", key="save_glm_key"):
+        st.session_state.glm_key = glm_input.strip()
+        st.session_state.vision_key = glm_input.strip()
+        if st.session_state.glm_key:
+            st.success("已保存，对话和读图都可以用了。")
         else:
             st.info("已清空。")
         st.rerun()
