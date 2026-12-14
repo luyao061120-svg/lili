@@ -1,0 +1,14 @@
+dist/
+installer/output/
+build/
+docs/
+tests/
+data/
+.git/
+.venv/
+__pycache__/
+*.pyc
+*.spec
+*.zip
+.env
+.streamlit/secrets.toml
