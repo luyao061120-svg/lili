@@ -30,8 +30,10 @@ st.set_page_config(page_title="理理", page_icon="static/icon-192.png", layout=
 st.markdown(
     """
     <style>
-      /* 隐藏 Streamlit 自带的顶栏、菜单和页脚，让页面更像一个 App */
-      header[data-testid="stHeader"] { display: none; }
+      /* 顶栏只保留侧边栏按钮，隐藏菜单和工具条 */
+      header[data-testid="stHeader"] { background: transparent; }
+      [data-testid="stToolbar"] { display: none; }
+      [data-testid="stDecoration"] { display: none; }
       #MainMenu { visibility: hidden; }
       footer { visibility: hidden; }
       .block-container {
@@ -60,19 +62,30 @@ st.markdown(
           box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04);
       }
       .st-key-bottom_nav [data-testid="stButtonGroup"] > label { display: none; }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] > div { width: 100%; gap: 0 !important; }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] > div {
+          display: flex;
+          width: 100%;
+          gap: 0 !important;
+      }
       .st-key-bottom_nav [data-testid="stButtonGroup"] button {
           flex: 1 1 0;
+          width: 0;
           min-width: 0;
+          min-height: 46px;
           border: none !important;
+          border-radius: 10px !important;
           background: transparent !important;
-          padding: 8px 2px !important;
+          padding: 6px 0 !important;
           justify-content: center;
       }
       .st-key-bottom_nav [data-testid="stButtonGroup"] button p {
-          font-size: 12px;
+          font-size: 13.5px;
+          line-height: 1.2;
           white-space: nowrap;
           color: #6b6b6b;
+      }
+      .st-key-bottom_nav [data-testid="stButtonGroup"] button[data-selected="true"] {
+          background: #EEF4F2 !important;
       }
       .st-key-bottom_nav [data-testid="stButtonGroup"] button[data-selected="true"] p {
           color: #2F6F63;
@@ -372,6 +385,12 @@ if st.sidebar.button("载入示例数据（仅演示用）"):
     db.reset_and_seed(selected_date)
     reset_chat_state()
     st.rerun()
+with st.sidebar.expander("清空我的数据"):
+    st.caption("删除任务、流水、情绪、日记和对话，账号保留，不能撤销。")
+    if st.button("确认清空", key="wipe_my_data"):
+        db.clear_all()
+        reset_chat_state()
+        st.rerun()
 if st.sidebar.button("退出登录"):
     auth.logout(st.session_state.get("session_token"))
     try:
@@ -507,14 +526,21 @@ if page == "今日":
 
     st.caption("想聊天或发截图，去底部的「对话」。")
 
+    has_any = bool(tasks) or bool(events) or bool(moods_today) or bool(db.list_life_logs(day))
     left, right = st.columns([2, 1])
     with left:
         st.subheader(f"{selected_date} · 今日简报")
-        briefing = morning_briefing(
-            day, tasks, plan, moods_today, memories, commitments, name
-        )
-        with st.container(border=True):
-            show_text(briefing)
+        if not has_any:
+            st.info(
+                "今天还没有任何记录。去「对话」说一句今天要做的事或发生的事，"
+                "这里才会出现简报；我不会凭空替你编。"
+            )
+        else:
+            briefing = morning_briefing(
+                day, tasks, plan, moods_today, memories, commitments, name
+            )
+            with st.container(border=True):
+                show_text(briefing)
     with right:
         st.subheader("今天的状态")
         c1, c2 = st.columns(2)

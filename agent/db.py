@@ -133,10 +133,17 @@ class Database:
         return tasks == 0 and events == 0
 
     def reset_and_seed(self, today: date | None = None) -> None:
-        for table in ["tasks", "fixed_events", "checkins", "moods", "diaries", "memories", "commitments"]:
+        self.clear_all()
+        self.seed_demo(today or date.today())
+
+    def clear_all(self) -> None:
+        """清空当前账号的全部业务数据，账号本身保留。"""
+        for table in [
+            "tasks", "fixed_events", "checkins", "moods", "diaries",
+            "memories", "commitments", "life_logs", "mood_corrections", "chat_messages",
+        ]:
             self.conn.execute(f"DELETE FROM {table}")
         self.conn.commit()
-        self.seed_demo(today or date.today())
 
     def seed_demo(self, today: date | None = None) -> None:
         today = today or date.today()
