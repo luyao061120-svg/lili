@@ -145,14 +145,36 @@ def get_user_db(user_id: int, path: str) -> Database:
     return db
 
 
-def server_api_key() -> str:
-    key = os.getenv("DEEPSEEK_API_KEY", "")
+GLM_CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
+
+
+def server_llm_config() -> tuple[str, str, str, str]:
+    """服务端 Key：优先通用变量，其次 DeepSeek，最后智谱（免费额度）。
+
+    返回 (key, base_url, model, 来源说明)。
+    """
+    key = os.getenv("LLM_API_KEY", "") or os.getenv("DEEPSEEK_API_KEY", "")
     if key:
-        return key
-    try:
-        return st.secrets.get("DEEPSEEK_API_KEY", "")
-    except Exception:
-        return ""
+        return (
+            key,
+            os.getenv("LLM_BASE_URL", "") or DEEPSEEK_CHAT_URL,
+            os.getenv("LLM_MODEL", "") or "deepseek-chat",
+            "服务端 DeepSeek",
+        )
+    glm = (
+        os.getenv("ZHIPU_API_KEY", "")
+        or os.getenv("GLM_API_KEY", "")
+        or os.getenv("BIGMODEL_API_KEY", "")
+    )
+    if glm:
+        return (
+            glm,
+            os.getenv("GLM_BASE_URL", "") or GLM_CHAT_URL,
+            os.getenv("GLM_MODEL", "") or "glm-4-flash",
+            "服务端 智谱",
+        )
+    return "", "", "", ""
 
 
 def reset_chat_state() -> None:
@@ -318,7 +340,12 @@ def save_attachment(user_id: int, name: str, data: bytes) -> str:
 def vision_client() -> VisionClient:
     key = st.session_state.get("vision_key", "") or st.session_state.get("glm_key", "")
     if not key:
-        key = os.getenv("VISION_API_KEY", "")
+        key = (
+            os.getenv("VISION_API_KEY", "")
+            or os.getenv("ZHIPU_API_KEY", "")
+            or os.getenv("GLM_API_KEY", "")
+            or os.getenv("BIGMODEL_API_KEY", "")
+        )
     if not key:
         try:
             key = st.secrets.get("VISION_API_KEY", "")
@@ -367,15 +394,46 @@ def auto_record_from_text(db: Database, text: str, day: str, llm: LLMClient) -> 
 def chat_messages(db: Database, text: str, day: str, name: str) -> list[dict]:
     tasks = db.list_tasks()
     pending = [t for t in tasks if t["status"] == "pending"]
+    task_lines = []
+    for t in pending[:6]:
+        due = f"，截止 {t['deadline'][5:16]}" if t.get("deadline") else ""
+        task_lines.append(f"- {t['title']}（{t['duration_min']} 分钟{due}）")
+    logs = db.list_life_logs(day)[-6:]
+    log_lines = [
+        f"- {x['time']} {LIFE_CATEGORIES.get(x['category'], x['category'])}：{x['content']}"
+        + (f"（{x['amount']:.0f} 元）" if x.get("amount") else "")
+        for x in logs
+    ]
     moods = db.list_moods(day)
     mood_hint = EMOTION_LABELS.get(moods[-1]["label"], "") if moods else ""
+    mem = db.all_memories()
+    facts = []
+    for k, label in [
+        ("sleep_start", "通常睡"),
+        ("sleep_end", "通常起"),
+        ("preferred_focus_time", "高效时段"),
+        ("avoid", "要避开"),
+        ("encouragement_style", "沟通偏好"),
+    ]:
+        if mem.get(k):
+            facts.append(f"{label}{mem[k]}")
+    weekday = "一二三四五六日"[date.fromisoformat(day).weekday()]
+
     system = (
-        f"你是「理理」，一个温和、克制的日程陪伴助手，正在和{name}聊天。今天是 {day}。"
-        f"当前还有 {len(pending)} 件待办。"
-        + (f"对方最近的情绪偏向{mood_hint}。" if mood_hint else "")
-        + "要求：先用一句话回应对方说的内容，再给一个很小的下一步或问题；"
-        "语气自然、像朋友说话，不要列清单，不要用敬语堆砌；"
-        "回复控制在 120 个汉字以内；不做心理诊断，不编造对方没说过的事实。"
+        f"你是「理理」，陪{name}把日子理清楚的小助手。今天是 {day}（周{weekday}）。"
+        "你说话像一个靠谱的朋友：自然、具体、不说教，也不打官腔。\n\n"
+        "你手上掌握的实况（只依据这些和对方刚说的话）：\n"
+        f"待办 {len(pending)} 件：\n" + ("\n".join(task_lines) if task_lines else "（暂无）") + "\n"
+        "今天已经记下的事：\n" + ("\n".join(log_lines) if log_lines else "（暂无）") + "\n"
+        + (f"最近情绪：{mood_hint}\n" if mood_hint else "")
+        + (f"个人习惯：{'；'.join(facts)}\n" if facts else "")
+        + "\n回答要求：\n"
+        "1. 先接住对方说的内容，一两句就够，别套模板，也别每句都反问；\n"
+        "2. 对方问计划、时间、花销、情绪时，结合上面的真实记录回答，能点名具体任务和时间；\n"
+        "3. 一般 100—250 字；问题复杂可以写到 400 字；只有对方明确要清单或用例才分条；\n"
+        "4. 不要编造没发生的任务、金额、时间和对方没说过的事；没记录就说没记录；\n"
+        "5. 不做心理诊断，不给医学结论；只在对方明确表达危险时才提示求助专业帮助；\n"
+        "6. 不要以“作为一个 AI”开头，不要复述对方原话。"
     )
     messages = [{"role": "system", "content": system}]
     for m in db.list_chat(limit=12):
@@ -523,25 +581,35 @@ selected_date = selected_date or now_local().date()
 day = selected_date.isoformat()
 
 name = user["display_name"]
-server_key = server_api_key()
+env_key, env_base, env_model, env_source = server_llm_config()
 personal_key = st.session_state.get("personal_api_key", "")
 personal_base = st.session_state.get("personal_api_base", "")
 personal_model = st.session_state.get("personal_model", "")
-glm_key = st.session_state.get("glm_key", "")
-GLM_CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-if glm_key and not personal_base:
-    llm = LLMClient(glm_key, model=personal_model or "glm-4-flash", base_url=GLM_CHAT_URL)
-else:
+session_glm = st.session_state.get("glm_key", "")
+if personal_key:
     llm = LLMClient(
-        personal_key or server_key,
+        personal_key,
         model=personal_model or None,
         base_url=personal_base or None,
     )
-if llm.available:
-    source = "个人 Key" if personal_key else "服务端 Key"
-    st.sidebar.success(f"API 已连接（{source}）")
+    source = "个人 Key"
+elif session_glm:
+    llm = LLMClient(
+        session_glm,
+        model=personal_model or (env_model if env_source.endswith("智谱") else "") or "glm-4-flash",
+        base_url=GLM_CHAT_URL,
+    )
+    source = "智谱 Key"
+elif env_key:
+    llm = LLMClient(env_key, model=env_model, base_url=env_base)
+    source = env_source
 else:
-    st.sidebar.info("离线模式：规则 + 本地情绪分类器，数据不出本机")
+    llm = LLMClient(None)
+    source = ""
+if llm.available:
+    st.sidebar.success(f"对话模型已连接（{source or '已配置'}）")
+else:
+    st.sidebar.info("离线模式：规则回复 + 本地情绪分类，数据不出本机")
 
 st.sidebar.divider()
 with st.sidebar.expander("清空我的数据"):
@@ -598,6 +666,12 @@ page = page or "对话"
 # ---------------- 对话 ----------------
 if page == "对话":
     st.caption("直接说话，或者发截图。截图里的时间、花费和要做的事，我会自动记到对应页面。")
+    if not llm.available:
+        st.warning(
+            "现在没接上大模型，用的是离线规则回复，所以会显得笨。"
+            "去「我的」→「智谱 Key」填一个 glm-4-flash 的 Key（免费额度够用），"
+            "就能像正常 AI 一样对话；填好后本次使用期间一直有效。"
+        )
 
     history = db.list_chat(limit=80)
     if not history:
@@ -1290,9 +1364,9 @@ if page == "我的":
         st.rerun()
     if st.button("测试 API 连接", key="test_api"):
         test_client = LLMClient(
-            personal_input.strip() or server_key,
-            model=model_input.strip() or None,
-            base_url=base_input.strip() or None,
+            personal_input.strip() or env_key,
+            model=model_input.strip() or env_model or None,
+            base_url=base_input.strip() or env_base or None,
         )
         if not test_client.available:
             st.warning("还没有配置 Key：可以先填个人 Key，或让管理员设置服务端 Key。")
