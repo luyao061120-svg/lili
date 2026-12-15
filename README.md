@@ -81,6 +81,10 @@ powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
 反思：晚间日记、周复盘、下周调整建议
 ```
 
+![系统架构图](docs/architecture.png)
+
+![交互流程图](docs/interaction_flow.png)
+
 对应课程知识点：
 
 - 搜索与约束满足：优先级 + 截止时间 + 空档的启发式排程，固定日程与睡眠边界作为硬约束。
@@ -122,6 +126,22 @@ mind_companion_agent/
 ├─ run.bat
 └─ README.md
 ```
+
+## 提示词模板
+
+`prompts/` 目录存放全部提示词原文，与代码中的字符串逐字一致，便于评审核对：
+
+| 文件 | 用途 | 代码位置 |
+|---|---|---|
+| `prompts/chat.md` | 主对话（流式） | `app.py` `chat_messages()` |
+| `prompts/extract.md` | 从一句话抽取任务与生活流水 | `app.py` `EXTRACT_PROMPT` |
+| `prompts/task_parse.md` | 单句任务结构化解析 | `agent/llm.py` `parse_task_ai()` |
+| `prompts/goal_decompose.md` | 长期目标拆解 | `agent/llm.py` `decompose_goal()` |
+| `prompts/empathy.md` | 情绪共情回应 | `agent/llm.py` `empathy_reply()` |
+| `prompts/diary_polish.md` | 晚间日记润色 | `agent/llm.py` `polish_diary()` |
+| `prompts/weekly_review.md` | 周复盘建议 | `agent/llm.py` `weekly_review_advice()` |
+
+每份模板都写明输入变量、输出结构、校验规则与大模型不可用时的降级路径。
 
 ## API 配置
 
@@ -206,7 +226,10 @@ python tests/eval_emotion.py tests/emotion_eval_set.jsonl
 | 3 个量化指标 | 任务完成率、冲突重排成功率、情绪分类置信度/准确率 |
 | 报告正文不少于 10000 字 | 完整版见 `docs/理理_设计说明书_完整版.docx` |
 | Git 6 次有效 commit、跨度 ≥2 周 | 见“Git 提交路线” |
-| AI 使用说明 | 界面“设置与说明”内置模板 |
+| AI 使用说明 | 界面“设置与说明”内置模板，附录 D，本节 |
+| 报告文件名规范 | `数字经济2503_1025007521_王璐瑶.pdf`（小雅平台提交） |
+| 学院 Git 平台 | https://218.197.118.43:8443/course-ai-intro-2026 ，仓库 `AI-1025007521-王璐瑶-理理` |
+| 提示词模板文件 | `prompts/`（见上节） |
 
 ## 报告建议结构（对齐评分表）
 
@@ -249,6 +272,30 @@ python tests/eval_emotion.py tests/emotion_eval_set.jsonl
 9. `docs: README、AI 使用说明与报告初稿`
 
 仓库命名按课程要求：`课程号-学号-姓名-项目名`，例如 `AI-1024007535-张三-理理`。使用本人账号提交，禁止共用仓库或 API Key。
+
+## 数据来源
+
+| 数据 | 来源 | 规模 | 是否含真实隐私 |
+|---|---|---|---|
+| 任务、日程、打卡、生活流水、日记 | 本人在测试账号上的实际操作记录（模拟使用） | 7 天，13 条流水、18 条任务 | 否，均为自拟内容 |
+| 情绪评测集 | 自建人工标注句（6 类 × 6 条，独立改写，不复用训练语料） | 36 条 | 否 |
+| 情绪种子语料 | 自建，`data/emotion_seed.json` | 约 120 句 | 否 |
+| 固定日程与课程时间 | 自拟，参照本人课表结构 | 4 条 | 否 |
+| 测试用例与边界数据 | 测试代码中构造，`tests/` | 51 条 | 否 |
+| 理论依据与引用 | 教材、期刊论文、政策文件，见报告参考文献 | 12 篇 | 否 |
+
+所有数据存本地 SQLite（`data/users/user_<id>.db`），上传/演示版本不含任何真实姓名、住址、联系方式；情绪模型基于自建语料训练，未使用未脱敏的公开个人数据。
+
+## AI 工具使用说明
+
+- **工具**：Trae（DeepSeek-V4.1-Flash）辅助编码与写作；运行期可选调用 DeepSeek / 智谱 GLM-4-Flash 接口。
+- **使用环节**：项目骨架、排程算法初稿、情绪词典与朴素贝叶斯基线、界面初稿、测试用例初稿、报告初稿。
+- **AI 生成范围**：Python 代码与 Streamlit 界面初稿；情绪种子语料初稿；测试用例初稿；报告章节初稿与图表建议。
+- **本人核验与重构**：逐条运行测试核对实际输出；排程冲突、情绪误判、安全话术逐项人工检查并修改；报告中结论、数据、截图均来自本人实际运行；对不可运行或不符合课程要求的内容做了删除与重写。
+- **未使用 AI 的环节**：选题确认、真实使用记录、界面截图、演示视频录制、报告定稿与签名。
+- **诚信声明**：已阅读并遵守课程关于 AI 使用的规定；运行期 Key 通过环境变量或页面临时输入，不写入代码与仓库。
+
+完整版见报告附录 D 与界面「设置与说明」页。
 
 ## 已知限制与下一步
 
