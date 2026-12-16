@@ -258,6 +258,7 @@ EXTRACT_PROMPT = (
     '"content":"发生了什么","amount":0}]}。'
     "tasks 只在用户明确提到要做、要交、要完成的事时才有；"
     "records 记录已经发生的生活事件（吃了什么、花了多少钱、和谁聊了什么、几点睡）；"
+    "纯情绪表达（难受、焦虑、不想说话）不进 records，情绪会单独记录；"
     "没有对应内容就返回空数组；不要编造用户没说的信息。今天的日期是 {today}。"
 )
 
@@ -392,7 +393,7 @@ def auto_record_from_text(db: Database, text: str, day: str, llm: LLMClient) -> 
     return notes
 
 
-def chat_messages(db: Database, text: str, day: str, name: str) -> list[dict]:
+def chat_messages(db: Database, text: str, day: str, name: str, mood_now: str = "") -> list[dict]:
     tasks = db.list_tasks()
     pending = [t for t in tasks if t["status"] == "pending"]
     task_lines = []
@@ -427,6 +428,7 @@ def chat_messages(db: Database, text: str, day: str, name: str) -> list[dict]:
         f"待办 {len(pending)} 件：\n" + ("\n".join(task_lines) if task_lines else "（暂无）") + "\n"
         "今天已经记下的事：\n" + ("\n".join(log_lines) if log_lines else "（暂无）") + "\n"
         + (f"最近情绪：{mood_hint}\n" if mood_hint else "")
+        + (f"这句话的情绪识别：{mood_now}（置信度低时可忽略）\n" if mood_now else "")
         + (f"个人习惯：{'；'.join(facts)}\n" if facts else "")
         + "\n回答要求：\n"
         "1. 先接住对方说的内容，一两句就够，别套模板，也别每句都反问；\n"
@@ -737,17 +739,36 @@ if page == "对话":
                 )
 
             if text:
+                emo = analyze_emotion(text)
+                emo_label = EMOTION_LABELS.get(emo.label, emo.label)
                 if llm.available:
                     with st.chat_message("user", avatar="🧑"):
                         st.markdown(text)
                     with st.chat_message("assistant", avatar="static/icon-192.png"):
                         holder = st.empty()
                         acc = ""
-                        for piece in llm.chat_stream(chat_messages(db, text, day, name)):
+                        for piece in llm.chat_stream(
+                            chat_messages(
+                                db,
+                                text,
+                                day,
+                                name,
+                                emo_label if emo.confidence >= 0.4 else "",
+                            )
+                        ):
                             acc += piece
                             holder.markdown(acc)
                     if acc.strip():
                         reply_parts.append(acc.strip())
+                        if emo.confidence >= 0.4:
+                            reply_parts.append(
+                                f"> 情绪线索：{emo_label}（置信度 {emo.confidence:.2f}）"
+                            )
+                        else:
+                            reply_parts.append(
+                                f"> 情绪线索：{emo_label}（置信度 {emo.confidence:.2f}，"
+                                "不太确定，可以在「记录」页纠正）"
+                            )
                         notes = after_chat_side_effects(db, text, day, llm)
                         if notes:
                             reply_parts.append("已记下：" + "、".join(notes[:6]))
