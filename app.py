@@ -1,4 +1,5 @@
 import json
+import re
 import os
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -258,7 +259,7 @@ EXTRACT_PROMPT = (
     '"content":"发生了什么","amount":0}]}。'
     "tasks 只在用户明确提到要做、要交、要完成的事时才有；"
     "records 记录已经发生的生活事件（吃了什么、花了多少钱、和谁聊了什么、几点睡）；"
-    "纯情绪表达（难受、焦虑、不想说话）不进 records，情绪会单独记录；"
+    "纯情绪表达（难受、焦虑、不想说话）和状态描述（作业还堆着、很忙）都不进 records，也不进 tasks；"
     "没有对应内容就返回空数组；不要编造用户没说的信息。今天的日期是 {today}。"
 )
 
@@ -315,9 +316,12 @@ def apply_extraction(db: Database, data: dict, day: str) -> list[str]:
             amount = float(item.get("amount") or 0) or None
         except (TypeError, ValueError):
             amount = None
+        raw_time = (item.get("time") or "").strip()[:5]
+        if not re.fullmatch(r"\d{2}:\d{2}", raw_time):
+            raw_time = now_local().strftime("%H:%M")
         db.add_life_log(
             day=day,
-            time_str=(item.get("time") or now_local().strftime("%H:%M"))[:5],
+            time_str=raw_time,
             category=category,
             content=content[:200],
             amount=amount,
