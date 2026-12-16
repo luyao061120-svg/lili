@@ -265,7 +265,8 @@ EXTRACT_PROMPT = (
 def extract_with_llm(llm: LLMClient, text: str, day: str) -> dict | None:
     raw = llm.chat(
         [
-            {"role": "system", "content": EXTRACT_PROMPT.format(today=day)},
+            # 提示词里含 JSON 花括号，不能用 .format，否则会被当成占位符
+            {"role": "system", "content": EXTRACT_PROMPT.replace("{today}", day)},
             {"role": "user", "content": text},
         ],
         temperature=0,
