@@ -283,6 +283,17 @@ def split_thinking(stream):
         yield ("content" if state == "answer" else "reasoning", buf)
 
 
+def mood_line(emo) -> str:
+    """每条回复末尾都带上这次识别到的心情。"""
+    label = EMOTION_LABELS.get(emo.label, emo.label)
+    if emo.confidence >= 0.4:
+        return f"> 你现在的心情：{label}（置信度 {emo.confidence:.2f}）"
+    return (
+        f"> 你现在的心情：{label}（置信度 {emo.confidence:.2f}，"
+        "把握不大，可在「记录」页纠正）"
+    )
+
+
 def show_text(text: str) -> None:
     st.markdown((text or "").replace("\n", "  \n"))
 
@@ -891,6 +902,7 @@ if page == "对话":
                     reply_parts.append(f"我从图里读到：\n\n{preview}")
                 if notes:
                     reply_parts.append("已经记好：\n" + "\n".join(f"- {n}" for n in notes))
+                reply_parts.append(mood_line(analyze_emotion(joined)))
             elif files:
                 reply_parts.append(
                     "图片我收到了，但还没配置图片识别。"
@@ -966,15 +978,7 @@ if page == "对话":
                             thinking_text = "\n".join(trace)
                     if acc.strip():
                         reply_parts.append(acc.strip())
-                        if emo.confidence >= 0.4:
-                            reply_parts.append(
-                                f"> 情绪线索：{emo_label}（置信度 {emo.confidence:.2f}）"
-                            )
-                        else:
-                            reply_parts.append(
-                                f"> 情绪线索：{emo_label}（置信度 {emo.confidence:.2f}，"
-                                "不太确定，可以在「记录」页纠正）"
-                            )
+                        reply_parts.append(mood_line(emo))
                         notes = after_chat_side_effects(db, text, day, llm)
                         if notes:
                             reply_parts.append("已记下：" + "、".join(notes[:6]))
@@ -982,9 +986,11 @@ if page == "对话":
                     else:
                         result = Companion(db, llm).respond(text, day, name)
                         reply_parts.append(result["text"])
+                        reply_parts.append(mood_line(emo))
                 else:
                     result = Companion(db, llm).respond(text, day, name)
                     reply_parts.append(result["text"])
+                    reply_parts.append(mood_line(emo))
                     if result["type"] in ("emotion", "chat", "task_added", "checkin"):
                         if any(k in text for k in LIFE_HINTS):
                             category = record_life(db, text, day)
