@@ -1,11 +1,12 @@
 import json
 import re
+import time as _time
 import os
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
-import extra_streamlit_components as stx
+import streamlit.components.v1 as components
 import pandas as pd
 import streamlit as st
 
@@ -66,41 +67,56 @@ st.markdown(
           z-index: 999;
           background: #ffffff;
           border-top: 1px solid #ececec;
-          padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+          padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
           box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04);
       }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] {
-          width: 100% !important;
-      }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] > label { display: none; }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] > div {
+      .st-key-bottom_nav [data-testid="stHorizontalBlock"] {
           display: flex;
           width: 100% !important;
-          gap: 0 !important;
+          gap: 2px !important;
       }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] button {
+      .st-key-bottom_nav [data-testid="stColumn"] {
           flex: 1 1 0;
           min-width: 0;
+          padding: 0 !important;
+      }
+      .st-key-bottom_nav [data-testid="stBaseButton-primary"],
+      .st-key-bottom_nav [data-testid="stBaseButton-secondary"],
+      .st-key-bottom_nav [data-testid="stBaseButton-tertiary"] {
+          width: 100% !important;
           min-height: 46px;
           border: none !important;
           border-radius: 10px !important;
           background: transparent !important;
-          padding: 6px 0 !important;
+          box-shadow: none !important;
+          padding: 4px 0 !important;
           justify-content: center;
       }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] button p {
-          font-size: 13.5px;
+      .st-key-bottom_nav button p {
+          font-size: 14px;
           line-height: 1.2;
           white-space: nowrap;
           color: #6b6b6b;
+          margin: 0;
       }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] button[data-selected="true"] {
+      .st-key-bottom_nav [data-testid="stBaseButton-primary"] {
           background: #EEF4F2 !important;
       }
-      .st-key-bottom_nav [data-testid="stButtonGroup"] button[data-selected="true"] p {
-          color: #2F6F63;
+      .st-key-bottom_nav [data-testid="stBaseButton-primary"] p {
+          color: #2F6F63 !important;
           font-weight: 600;
       }
+
+      /* 对话输入框：抬到底部导航之上，拇指自然够得到 */
+      [data-testid="stBottom"] {
+          padding-bottom: 64px !important;
+          background: transparent;
+      }
+      [data-testid="stBottomBlockContainer"] {
+          padding-bottom: 6px !important;
+          padding-top: 0 !important;
+      }
+      [data-testid="stChatInput"] textarea { font-size: 16px !important; }
 
       /* 对话页：气泡更紧凑 */
       [data-testid="stChatMessage"] { padding: 0.2rem 0; }
@@ -199,6 +215,27 @@ def now_local() -> datetime:
     return datetime.now()
 
 
+def do_logout() -> None:
+    """退出登录：作废服务端会话，并清掉浏览器里的登录凭据。"""
+    token = st.session_state.get("session_token") or read_login_cookie()
+    try:
+        auth.logout(token)
+    except Exception:
+        pass
+    try:
+        clear_login_cookie()
+    except Exception:
+        pass
+    st.session_state.user = None
+    st.session_state.session_token = None
+    st.session_state.personal_api_key = ""
+    st.session_state.glm_key = ""
+    st.session_state.vision_key = ""
+    reset_chat_state()
+    _time.sleep(0.6)
+    st.rerun()
+
+
 def show_text(text: str) -> None:
     st.markdown((text or "").replace("\n", "  \n"))
 
@@ -261,6 +298,15 @@ EXTRACT_PROMPT = (
     "records 记录已经发生的生活事件（吃了什么、花了多少钱、和谁聊了什么、几点睡）；"
     "纯情绪表达（难受、焦虑、不想说话）和状态描述（作业还堆着、很忙）都不进 records，也不进 tasks；"
     "没有对应内容就返回空数组；不要编造用户没说的信息。今天的日期是 {today}。"
+)
+
+
+IMAGE_REACT_PROMPT = (
+    "你是{name}的私人助手理理，刚看完对方发来的截图。下面是读图得到的内容。"
+    "请像朋友一样回应：先用一两句复述你从图里看到的关键事实（谁、做了什么、什么时候、花了多少钱），"
+    "再说出你察觉到的心情（累、开心、焦虑、被催等，只能依据图里的内容，不能编），"
+    "最后给一句很具体、不空泛的回应或建议。"
+    "总共 120—220 字，用第二人称“你”，不要用列表，不要复述这段说明，不要提“截图”这个词三次以上。"
 )
 
 
@@ -483,7 +529,36 @@ def after_chat_side_effects(db: Database, text: str, day: str, llm: LLMClient) -
 
 
 auth = get_auth()
-cookie_manager = stx.CookieManager(key="cookie_manager")
+
+COOKIE_NAME = "lili_token"
+COOKIE_DAYS = 30
+
+
+def read_login_cookie() -> str:
+    """从浏览器随请求带上的 Cookie 里取登录凭据。"""
+    try:
+        return (st.context.cookies or {}).get(COOKIE_NAME, "") or ""
+    except Exception:
+        return ""
+
+
+def write_login_cookie(token: str) -> None:
+    js = (
+        f"document.cookie='{COOKIE_NAME}={token}; path=/; "
+        f"max-age={COOKIE_DAYS * 24 * 3600}; SameSite=Lax';"
+    )
+    components.html(
+        "<script>try{window.parent." + js + "}catch(e){document." + js + "}</script>",
+        height=0,
+    )
+
+
+def clear_login_cookie() -> None:
+    js = f"document.cookie='{COOKIE_NAME}=; path=/; max-age=0';"
+    components.html(
+        "<script>try{window.parent." + js + "}catch(e){document." + js + "}</script>",
+        height=0,
+    )
 
 for key, value in {
     "chat_history": [],
@@ -494,6 +569,7 @@ for key, value in {
     "session_token": None,
     "personal_api_key": "",
     "glm_key": "",
+    "cookie_checked": False,
 }.items():
     if key not in st.session_state:
         st.session_state[key] = value
@@ -507,10 +583,7 @@ if st.session_state.user is None and st.session_state.session_token:
         st.session_state.session_token = None
 
 if st.session_state.user is None:
-    try:
-        cookie_token = cookie_manager.get(cookie="session_token")
-    except Exception:
-        cookie_token = None
+    cookie_token = read_login_cookie()
     if cookie_token:
         cached = auth.get_user_by_token(cookie_token)
         if cached:
@@ -533,12 +606,9 @@ if st.session_state.user is None:
                 user, token = auth.login(login_username, login_password)
                 st.session_state.user = user
                 st.session_state.session_token = token
-                cookie_manager.set(
-                    "session_token",
-                    token,
-                    expires_at=datetime.now() + timedelta(days=30),
-                )
+                write_login_cookie(token)
                 reset_chat_state()
+                _time.sleep(0.6)
                 st.rerun()
             except AuthError as exc:
                 st.error(str(exc))
@@ -559,12 +629,9 @@ if st.session_state.user is None:
                     user, token = auth.login(reg_username, reg_password)
                     st.session_state.user = user
                     st.session_state.session_token = token
-                    cookie_manager.set(
-                        "session_token",
-                        token,
-                        expires_at=datetime.now() + timedelta(days=30),
-                    )
+                    write_login_cookie(token)
                     reset_chat_state()
+                    _time.sleep(0.6)
                     st.rerun()
                 except AuthError as exc:
                     st.error(str(exc))
@@ -626,18 +693,7 @@ with st.sidebar.expander("清空我的数据"):
         reset_chat_state()
         st.rerun()
 if st.sidebar.button("退出登录"):
-    auth.logout(st.session_state.get("session_token"))
-    try:
-        cookie_manager.delete("session_token")
-    except Exception:
-        pass
-    st.session_state.user = None
-    st.session_state.session_token = None
-    st.session_state.personal_api_key = ""
-    st.session_state.glm_key = ""
-    st.session_state.vision_key = ""
-    reset_chat_state()
-    st.rerun()
+    do_logout()
 st.sidebar.caption(
     "隐私：每个账号独立数据库 data/users/user_<id>.db；"
     "API 模式下对话文本会发送给模型服务商。"
@@ -658,17 +714,29 @@ completion = (done_today / len(today_tasks)) if today_tasks else 0.0
 
 st.title("理理")
 
+PAGES = ["对话", "今日", "任务", "记录", "我的"]
+
+
+def set_page(label: str) -> None:
+    st.session_state.page = label
+
+
+if "page" not in st.session_state:
+    st.session_state.page = "对话"
+
 nav_box = st.container(key="bottom_nav")
 with nav_box:
-    page = st.segmented_control(
-        "导航",
-        options=["对话", "今日", "任务", "记录", "我的"],
-        default="对话",
-        key="page_nav",
-        label_visibility="collapsed",
-        width="stretch",
-    )
-page = page or "对话"
+    nav_cols = st.columns(len(PAGES), gap="small")
+    for col, label in zip(nav_cols, PAGES):
+        col.button(
+            label,
+            key=f"nav_{label}",
+            use_container_width=True,
+            type="primary" if st.session_state.page == label else "tertiary",
+            on_click=set_page,
+            args=(label,),
+        )
+page = st.session_state.page
 
 # ---------------- 对话 ----------------
 if page == "对话":
@@ -691,16 +759,17 @@ if page == "对话":
         avatar = "🧑" if msg["role"] == "user" else "static/icon-192.png"
         with st.chat_message(msg["role"], avatar=avatar):
             if msg.get("image"):
-                img_path = Path(msg["image"])
-                if img_path.exists():
-                    st.image(str(img_path), width=220)
+                for raw_path in str(msg["image"]).split("|"):
+                    img_path = Path(raw_path)
+                    if raw_path and img_path.exists():
+                        st.image(str(img_path), width=200)
             if msg.get("content"):
                 st.markdown(msg["content"])
             st.markdown(f'<div class="chat-time">{msg["ts"]}</div>', unsafe_allow_html=True)
 
     submitted = st.chat_input(
         "和理理说点什么",
-        accept_file=True,
+        accept_file="multiple",
         file_type=["png", "jpg", "jpeg", "webp"],
         max_upload_size=10,
     )
@@ -708,34 +777,59 @@ if page == "对话":
         text = (submitted.text or "").strip()
         files = list(submitted.files or [])
         if text or files:
-            user_img = ""
+            img_paths: list[str] = []
             extracted: list[str] = []
             vc = vision_client()
             for f in files:
                 data = f.getvalue() if hasattr(f, "getvalue") else f.read()
-                path = save_attachment(user["id"], f.name, data)
-                if not user_img:
-                    user_img = path
+                img_paths.append(save_attachment(user["id"], f.name, data))
                 if vc.available:
                     desc = vc.describe(data, mime=f.type or "image/jpeg")
                     if desc:
                         extracted.append(desc)
             db.add_chat(
                 "user",
-                text or "（发了一张图片）",
+                text or f"（发了 {len(img_paths)} 张图片）",
                 day,
-                image=user_img,
+                image="|".join(img_paths),
             )
 
             reply_parts: list[str] = []
             if extracted:
                 joined = "\n".join(extracted)
-                preview = joined[:300] + ("…" if len(joined) > 300 else "")
-                notes = auto_record_from_text(db, joined, day, llm)
-                block = f"我从图里读到：\n\n{preview}"
+                notes: list[str] = []
+                data = extract_with_llm(llm, joined, day) if llm.available else None
+                if data:
+                    # 读图得到的是结构化描述，只留短的、具体的事实，避免整段描述被当成流水
+                    clean = []
+                    for item in data.get("records") or []:
+                        content = (item.get("content") or "").strip()
+                        if content and "【" not in content and len(content) <= 60:
+                            clean.append(item)
+                    data["records"] = clean
+                    notes = apply_extraction(db, data, day)
+                else:
+                    notes = auto_record_from_text(db, joined, day, llm)
+                reaction = ""
+                if llm.available:
+                    reaction = (
+                        llm.chat(
+                            [
+                                {"role": "system", "content": IMAGE_REACT_PROMPT.format(name=name)},
+                                {"role": "user", "content": joined[:2000]},
+                            ],
+                            temperature=0.7,
+                            timeout=60,
+                        )
+                        or ""
+                    )
+                if reaction.strip():
+                    reply_parts.append(reaction.strip())
+                else:
+                    preview = joined[:300] + ("…" if len(joined) > 300 else "")
+                    reply_parts.append(f"我从图里读到：\n\n{preview}")
                 if notes:
-                    block += "\n\n已经记好：\n" + "\n".join(f"- {n}" for n in notes)
-                reply_parts.append(block)
+                    reply_parts.append("已经记好：\n" + "\n".join(f"- {n}" for n in notes))
             elif files:
                 reply_parts.append(
                     "图片我收到了，但还没配置图片识别。"
@@ -1279,6 +1373,13 @@ if page == "记录":
 
 # ---------------- 晚间日记 ----------------
 if page == "我的":
+    with st.container(border=True):
+        ucol1, ucol2 = st.columns([3, 1])
+        ucol1.markdown(f"**{user['display_name']}** · 账号 {user['username']}")
+        ucol1.caption("登录状态会保留，一天内再打开不用重新登录。想换账号就点右边。")
+        if ucol2.button("退出登录", key="logout_in_page", use_container_width=True):
+            do_logout()
+
     st.subheader("晚间日记")
     st.caption("日记只根据当天的任务、打卡和情绪记录生成；没有记录时，它会明确说“没有足够记录”，不会编。")
     if st.button("生成 / 刷新今日日记", key="gen_diary"):
