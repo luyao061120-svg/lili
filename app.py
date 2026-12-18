@@ -236,6 +236,53 @@ def do_logout() -> None:
     st.rerun()
 
 
+THINK_OPEN = chr(60) + "think" + chr(62)
+THINK_CLOSE = chr(60) + "/think" + chr(62)
+
+
+def split_thinking(stream):
+    """把模型回复拆成（思考, 正文）。
+
+    智谱 z1 这类模型会把推理写在 THINK_OPEN 与 THINK_CLOSE 之间，
+    这里按标签切分；不产出标签的模型只有正文，思考区退回本地判断依据。
+    """
+    state = "start"
+    buf = ""
+    for kind, piece in stream:
+        if kind == "reasoning":
+            yield ("reasoning", piece)
+            state = "think"
+            continue
+        buf += piece
+        if state == "start":
+            stripped = buf.lstrip()
+            if stripped.startswith(THINK_OPEN):
+                buf = stripped[len(THINK_OPEN):]
+                state = "think"
+            elif len(stripped) < len(THINK_OPEN):
+                continue
+            else:
+                state = "answer"
+        if state == "think":
+            if THINK_CLOSE in buf:
+                head, buf = buf.split(THINK_CLOSE, 1)
+                if head:
+                    yield ("reasoning", head)
+                state = "answer"
+                if buf:
+                    yield ("content", buf)
+                    buf = ""
+            elif len(buf) > 12:
+                yield ("reasoning", buf[:-12])
+                buf = buf[-12:]
+        else:
+            if buf:
+                yield ("content", buf)
+                buf = ""
+    if buf:
+        yield ("content" if state == "answer" else "reasoning", buf)
+
+
 def show_text(text: str) -> None:
     st.markdown((text or "").replace("\n", "  \n"))
 
@@ -680,8 +727,18 @@ elif env_key:
 else:
     llm = LLMClient(None)
     source = ""
+# 默认用快模型保证响应速度；想看到模型自己的推理，把环境变量 LILI_THINK 设为 1，
+# 就会改用会写思考过程的模型（智谱 z1 / DeepSeek reasoner），速度会慢一些。
+think_llm = None
+if llm.available and os.getenv("LILI_THINK", "") == "1":
+    if "bigmodel" in (llm.base_url or ""):
+        think_llm = LLMClient(llm.api_key, model="glm-z1-flash", base_url=llm.base_url)
+    elif "deepseek" in (llm.base_url or ""):
+        think_llm = LLMClient(llm.api_key, model="deepseek-reasoner", base_url=llm.base_url)
+
 if llm.available:
-    st.sidebar.success(f"对话模型已连接（{source or '已配置'}）")
+    tip = f" · 思考模型 {think_llm.model}" if think_llm else ""
+    st.sidebar.success(f"对话模型已连接（{source or '已配置'}）{tip}")
 else:
     st.sidebar.info("离线模式：规则回复 + 本地情绪分类，数据不出本机")
 
@@ -763,6 +820,9 @@ if page == "对话":
                     img_path = Path(raw_path)
                     if raw_path and img_path.exists():
                         st.image(str(img_path), width=200)
+            if msg.get("reasoning"):
+                with st.expander("思考过程", expanded=False):
+                    st.markdown(msg["reasoning"])
             if msg.get("content"):
                 st.markdown(msg["content"])
             st.markdown(f'<div class="chat-time">{msg["ts"]}</div>', unsafe_allow_html=True)
@@ -795,6 +855,7 @@ if page == "对话":
             )
 
             reply_parts: list[str] = []
+            thinking_text = ""
             if extracted:
                 joined = "\n".join(extracted)
                 notes: list[str] = []
@@ -842,20 +903,67 @@ if page == "对话":
                 if llm.available:
                     with st.chat_message("user", avatar="🧑"):
                         st.markdown(text)
+                    trace = [
+                        f"今天的待办 {len(today_tasks)} 项（已完成 {done_today} 项），"
+                        f"生活流水 {len(db.list_life_logs(day))} 条。",
+                        (
+                            f"情绪识别：{emo_label}（置信度 {emo.confidence:.2f}）"
+                            if emo.confidence >= 0.4
+                            else f"情绪识别：{emo_label}（置信度 {emo.confidence:.2f}，把握不大）"
+                        ),
+                        f"回复模型：{llm.model}",
+                    ]
                     with st.chat_message("assistant", avatar="static/icon-192.png"):
+                        status = st.status("理理正在想…", expanded=True)
+                        think_ph = status.empty()
+                        think_ph.markdown("\n\n".join(trace))
                         holder = st.empty()
                         acc = ""
-                        for piece in llm.chat_stream(
-                            chat_messages(
-                                db,
-                                text,
-                                day,
-                                name,
-                                emo_label if emo.confidence >= 0.4 else "",
-                            )
-                        ):
+                        reasoning = ""
+                        msgs = chat_messages(
+                            db,
+                            text,
+                            day,
+                            name,
+                            emo_label if emo.confidence >= 0.4 else "",
+                        )
+
+                        def streams_with_fallback():
+                            """先试会思考的模型，它什么都没产出就退回普通模型。"""
+                            if think_llm is not None:
+                                msgs_think = msgs + [
+                                    {
+                                        "role": "system",
+                                        "content": (
+                                            f"请先在 {THINK_OPEN} 与 {THINK_CLOSE} 之间写下你的判断过程"
+                                            "（不超过 200 字，说清你看到的情绪、要参考的记录、打算怎么回应），"
+                                            "再在标签外用正文回答，正文里不要重复思考内容。"
+                                        ),
+                                    }
+                                ]
+                                produced = False
+                                for item in split_thinking(think_llm.chat_stream(msgs_think)):
+                                    produced = True
+                                    yield item
+                                if produced:
+                                    return
+                            yield from split_thinking(llm.chat_stream(msgs))
+
+                        for kind, piece in streams_with_fallback():
+                            if kind == "reasoning":
+                                reasoning += piece
+                                think_ph.markdown(reasoning)
+                                continue
+                            if not acc and reasoning:
+                                status.update(label="想好了，正在回复", state="running")
                             acc += piece
                             holder.markdown(acc)
+                        if reasoning.strip():
+                            status.update(label="已想好（点开看思考过程）", state="complete", expanded=False)
+                            thinking_text = reasoning.strip()
+                        else:
+                            status.update(label="刚才的判断依据（点开看）", state="complete", expanded=False)
+                            thinking_text = "\n".join(trace)
                     if acc.strip():
                         reply_parts.append(acc.strip())
                         if emo.confidence >= 0.4:
@@ -870,6 +978,7 @@ if page == "对话":
                         notes = after_chat_side_effects(db, text, day, llm)
                         if notes:
                             reply_parts.append("已记下：" + "、".join(notes[:6]))
+                            thinking_text += "\n\n这条消息记下了：" + "、".join(notes[:6])
                     else:
                         result = Companion(db, llm).respond(text, day, name)
                         reply_parts.append(result["text"])
@@ -883,7 +992,7 @@ if page == "对话":
             elif not files:
                 reply_parts.append("我在。你可以直接说今天发生了什么，或者发一张截图。")
 
-            db.add_chat("assistant", "\n\n".join(reply_parts), day)
+            db.add_chat("assistant", "\n\n".join(reply_parts), day, reasoning=thinking_text)
             st.rerun()
 
 # ---------------- 今日 ----------------

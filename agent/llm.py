@@ -64,7 +64,10 @@ class LLMClient:
             return None
 
     def chat_stream(self, messages: list[dict], temperature: float = 0.7, timeout: int = 60):
-        """流式返回回复片段；没有 Key 或失败时什么都不产出。"""
+        """流式返回 (类型, 片段)：reasoning 是模型的思考内容，content 是正式回复。
+
+        没接上模型或出错时什么都不产出，由调用方降级到规则回复。
+        """
         if not self.available:
             return
         try:
@@ -93,11 +96,14 @@ class LLMClient:
                     try:
                         chunk = json.loads(data)
                         delta = chunk["choices"][0].get("delta", {})
+                        reasoning = delta.get("reasoning_content") or ""
                         piece = delta.get("content") or ""
                     except Exception:
                         continue
+                    if reasoning:
+                        yield ("reasoning", reasoning)
                     if piece:
-                        yield piece
+                        yield ("content", piece)
             self.last_error = ""
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"

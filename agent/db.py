@@ -112,11 +112,13 @@ class Database:
                 content TEXT NOT NULL,
                 kind TEXT DEFAULT '',
                 image TEXT DEFAULT '',
-                source_text TEXT DEFAULT ''
+                source_text TEXT DEFAULT '',
+                reasoning TEXT DEFAULT ''
             );
             """
         )
         self._migrate_life_logs()
+        self._migrate_chat_messages()
         self.conn.commit()
 
     def _migrate_life_logs(self) -> None:
@@ -125,6 +127,12 @@ class Database:
         for column in ["location", "person", "cause", "process", "result"]:
             if column not in existing:
                 self.conn.execute(f"ALTER TABLE life_logs ADD COLUMN {column} TEXT DEFAULT ''")
+
+    def _migrate_chat_messages(self) -> None:
+        """给旧数据库补上对话的思考过程字段。"""
+        existing = {r["name"] for r in self.conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
+        if "reasoning" not in existing:
+            self.conn.execute("ALTER TABLE chat_messages ADD COLUMN reasoning TEXT DEFAULT ''")
 
     # ---------- 初始化与示例数据 ----------
     def is_empty(self) -> bool:
@@ -365,11 +373,12 @@ class Database:
         kind: str = "",
         image: str = "",
         source_text: str = "",
+        reasoning: str = "",
     ) -> int:
         now = datetime.now()
         cur = self.conn.execute(
-            "INSERT INTO chat_messages(day, ts, role, content, kind, image, source_text) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chat_messages(day, ts, role, content, kind, image, source_text, reasoning) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 day or now.date().isoformat(),
                 now.strftime("%Y-%m-%d %H:%M"),
@@ -378,6 +387,7 @@ class Database:
                 kind,
                 image,
                 source_text,
+                reasoning,
             ),
         )
         self.conn.commit()
