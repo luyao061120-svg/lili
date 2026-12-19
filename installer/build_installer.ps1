@@ -14,6 +14,11 @@ $stage = "C:\Users\Public\lili_setup"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
+# Use a standalone .ico for the desktop shortcut: pulling the icon from the exe
+# can keep showing a stale cached icon on some machines.
+$icoSrc = Join-Path $root "static\icon.ico"
+if (Test-Path $icoSrc) { Copy-Item $icoSrc (Join-Path $dist "app.ico") -Force }
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = Join-Path $stage "Lili.zip"
 [System.IO.Compression.ZipFile]::CreateFromDirectory(

@@ -87,6 +87,12 @@ class Program
             Type lnkType = lnk.GetType();
             lnkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { exePath });
             lnkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { workDir });
+            // 图标优先用随程序一起解压出来的 app.ico，避免从 exe 取图标时被旧缓存带偏。
+            string icoPath = Path.Combine(workDir, "app.ico");
+            if (File.Exists(icoPath))
+            {
+                lnkType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { icoPath + ",0" });
+            }
             lnkType.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "Lili" });
             lnkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, new object[] { });
         }
