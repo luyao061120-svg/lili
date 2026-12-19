@@ -18,10 +18,16 @@ class Program
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Lili");
 
-            if (Directory.Exists(target))
+            // 覆盖安装：先结束正在运行的旧实例，再删旧目录；删不掉就退回到"解压覆盖"。
+            foreach (Process proc in Process.GetProcessesByName("Lili"))
+            {
+                try { proc.Kill(); proc.WaitForExit(3000); }
+                catch { }
+            }
+            for (int i = 0; i < 5 && Directory.Exists(target); i++)
             {
                 try { Directory.Delete(target, true); }
-                catch { }
+                catch { System.Threading.Thread.Sleep(300); }
             }
             Directory.CreateDirectory(target);
 
@@ -35,7 +41,22 @@ class Program
                 }
             }
 
-            ZipFile.ExtractToDirectory(zipPath, target);
+            // 逐项解压并允许覆盖，避免旧文件残留时报"文件已存在"。
+            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    string dest = Path.Combine(target, entry.FullName);
+                    if (entry.FullName.EndsWith("/"))
+                    {
+                        Directory.CreateDirectory(dest);
+                        continue;
+                    }
+                    string dir = Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    entry.ExtractToFile(dest, true);
+                }
+            }
             try { File.Delete(zipPath); }
             catch { }
 

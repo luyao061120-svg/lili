@@ -20,6 +20,7 @@ args = [
     "--windowed",
     "--noconfirm",
     "--clean",
+    "--icon", "static/icon.ico",
     "--add-data", "app.py;app",
     "--add-data", "data/emotion_seed.json;app/data",
     "--collect-all", "streamlit",
