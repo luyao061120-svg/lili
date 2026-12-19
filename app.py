@@ -10,6 +10,7 @@ import streamlit.components.v1 as components
 import pandas as pd
 import streamlit as st
 
+from agent.asr import transcribe
 from agent.auth import AuthError, AuthManager
 from agent.companion import EMPATHY, Companion
 from agent.config import (
@@ -843,10 +844,21 @@ if page == "对话":
         accept_file="multiple",
         file_type=["png", "jpg", "jpeg", "webp"],
         max_upload_size=10,
+        accept_audio=True,
     )
     if submitted:
         text = (submitted.text or "").strip()
         files = list(submitted.files or [])
+        voice_text = ""
+        voice_audio = getattr(submitted, "audio", None)
+        if voice_audio:
+            raw = voice_audio.getvalue() if hasattr(voice_audio, "getvalue") else voice_audio
+            voice_text, asr_error = transcribe(raw, llm.api_key)
+            if asr_error:
+                st.warning(asr_error)
+            else:
+                text = f"{text} {voice_text}".strip()
+                st.caption(f"🎤 语音转成文字：{voice_text}")
         if text or files:
             img_paths: list[str] = []
             extracted: list[str] = []
@@ -860,7 +872,7 @@ if page == "对话":
                         extracted.append(desc)
             db.add_chat(
                 "user",
-                text or f"（发了 {len(img_paths)} 张图片）",
+                (f"🎤 {text}" if voice_text else text) or f"（发了 {len(img_paths)} 张图片）",
                 day,
                 image="|".join(img_paths),
             )
@@ -914,7 +926,7 @@ if page == "对话":
                 emo_label = EMOTION_LABELS.get(emo.label, emo.label)
                 if llm.available:
                     with st.chat_message("user", avatar="🧑"):
-                        st.markdown(text)
+                        st.markdown(f"🎤 {text}" if voice_text else text)
                     trace = [
                         f"今天的待办 {len(today_tasks)} 项（已完成 {done_today} 项），"
                         f"生活流水 {len(db.list_life_logs(day))} 条。",
@@ -1024,6 +1036,14 @@ if page == "今日":
                 "今天还没有任何记录。去「对话」说一句今天要做的事或发生的事，"
                 "这里才会出现简报；我不会凭空替你编。"
             )
+            with st.container(border=True):
+                st.markdown(
+                    "**第一次用，可以这样说**\n\n"
+                    "1. 「明天上午十点前交周报」——记成任务，并排进时间线\n"
+                    "2. 「中午食堂花了 18 块」——记成一条生活流水\n"
+                    "3. 「今天有点累」——记下情绪，并给出回应\n\n"
+                    "也可以点输入框右边的麦克风说话，或者发一张截图让我读懂里面的事。"
+                )
         else:
             briefing = morning_briefing(
                 day, tasks, plan, moods_today, memories, commitments, name
