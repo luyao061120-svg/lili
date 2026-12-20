@@ -1737,6 +1737,27 @@ if page == "我的":
     )
 
     st.divider()
+    st.markdown("**数据导入（手机与电脑之间搬数据）**")
+    st.caption(
+        "在手机上打开理理 →「我的」→ 导出全部数据 → 把 JSON 发到电脑 → 在这里导入。"
+        "导入会覆盖当前账号的业务数据，账号本身保留。"
+    )
+    upload = st.file_uploader("选择导出的 JSON 文件", type=["json"], key="import_json")
+    if upload is not None and st.button("导入到当前账号", key="do_import_json"):
+        try:
+            payload = json.loads(upload.getvalue().decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("文件内容不是导出的 JSON 对象")
+            counts = db.import_dict(payload)
+            detail = "、".join(f"{k} {v} 条" for k, v in counts.items() if v)
+            st.success(f"导入完成：{detail or '没有可导入的记录'}")
+            reset_chat_state()
+            _time.sleep(0.8)
+            st.rerun()
+        except Exception as exc:
+            st.error(f"导入失败：{exc}")
+
+    st.divider()
     st.markdown("**AI 使用说明模板**")
     st.caption("按课程要求，提交前请把这份说明改成你的真实情况，并放在报告附录。")
     st.text_area("可直接复制、修改", AI_USAGE_TEMPLATE, height=320)

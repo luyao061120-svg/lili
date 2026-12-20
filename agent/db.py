@@ -575,5 +575,76 @@ class Database:
     def export_json(self) -> str:
         return json.dumps(self.export_dict(), ensure_ascii=False, indent=2)
 
+    def import_dict(self, payload: dict, replace: bool = True) -> dict:
+        """把另一台设备导出的 JSON 写进当前账号，用于手机与电脑之间搬数据。
+
+        replace=True 时先清空当前账号的业务数据（账号本身保留）。
+        返回每张表实际写入的条数。
+        """
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        today = date.today().isoformat()
+        if replace:
+            self.clear_all()
+
+        schema = {
+            "tasks": (
+                ["title", "duration_min", "deadline", "priority", "category", "status",
+                 "scheduled_start", "scheduled_end", "reschedule_count", "created_at"],
+                {"title": "未命名任务", "duration_min": 30, "priority": 2,
+                 "status": "pending", "category": "", "reschedule_count": 0,
+                 "created_at": now},
+            ),
+            "fixed_events": (
+                ["title", "start", "end", "location"],
+                {"title": "固定日程", "start": "09:00", "end": "10:00", "location": ""},
+            ),
+            "checkins": (
+                ["task_id", "date", "status", "note", "created_at"],
+                {"date": today, "status": "done", "note": "", "created_at": now},
+            ),
+            "moods": (
+                ["date", "time", "text", "label", "confidence", "source", "created_at"],
+                {"date": today, "time": "00:00", "text": "", "label": "平静",
+                 "confidence": 0.5, "source": "offline", "created_at": now},
+            ),
+            "life_logs": (
+                ["date", "time", "category", "content", "amount", "location", "person",
+                 "cause", "process", "result", "created_at"],
+                {"date": today, "time": "00:00", "category": "note", "content": "",
+                 "created_at": now},
+            ),
+            "diaries": (
+                ["date", "content", "created_at"],
+                {"date": today, "content": "", "created_at": now},
+            ),
+            "commitments": (
+                ["text", "date", "status", "created_at"],
+                {"text": "", "date": "", "status": "open", "created_at": now},
+            ),
+        }
+
+        counts: dict[str, int] = {}
+        for table, (cols, defaults) in schema.items():
+            written = 0
+            for row in payload.get(table) or []:
+                values = [row.get(c, defaults.get(c)) for c in cols]
+                try:
+                    self.conn.execute(
+                        f"INSERT INTO {table} ({','.join(cols)}) "
+                        f"VALUES ({','.join('?' * len(cols))})",
+                        values,
+                    )
+                    written += 1
+                except sqlite3.Error:
+                    continue
+            counts[table] = written
+
+        memories = payload.get("memories") or {}
+        for key, value in memories.items():
+            self.set_memory(key, "" if value is None else str(value))
+        counts["memories"] = len(memories)
+        self.conn.commit()
+        return counts
+
     def close(self) -> None:
         self.conn.close()
