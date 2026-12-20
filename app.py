@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 import time as _time
 import os
 from datetime import date, datetime, time, timedelta
@@ -171,6 +172,46 @@ GLM_CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 
 
+def local_key_files() -> list[Path]:
+    """可能存着 Key 的文件：随应用附带的体验 Key、本机保存的 Key。"""
+    files = []
+    if getattr(sys, "frozen", False):
+        files.append(Path(sys.executable).resolve().parent / "secret.json")
+    files.append(BASE_DIR / "secret.json")
+    appdata = os.getenv("APPDATA", "")
+    if appdata:
+        files.append(Path(appdata) / "Lili" / "key.json")
+    return files
+
+
+def bundled_key() -> str:
+    """读安装包自带或本机保存过的 Key；没有就返回空串。"""
+    for path in local_key_files():
+        try:
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                key = (data.get("zhipu_key") or "").strip()
+                if key:
+                    return key
+        except Exception:
+            continue
+    return ""
+
+
+def save_key_locally(key: str) -> bool:
+    """把 Key 存到本机 %APPDATA%\\Lili\\key.json，下次打开自动带上。"""
+    appdata = os.getenv("APPDATA", "")
+    if not appdata:
+        return False
+    try:
+        path = Path(appdata) / "Lili" / "key.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"zhipu_key": key}, ensure_ascii=False), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
 def server_llm_config() -> tuple[str, str, str, str]:
     """服务端 Key：优先通用变量，其次 DeepSeek，最后智谱（免费额度）。
 
@@ -188,7 +229,7 @@ def server_llm_config() -> tuple[str, str, str, str]:
         os.getenv("ZHIPU_API_KEY", "")
         or os.getenv("GLM_API_KEY", "")
         or os.getenv("BIGMODEL_API_KEY", "")
-    )
+    ) or bundled_key()
     if glm:
         return (
             glm,
@@ -460,6 +501,7 @@ def vision_client() -> VisionClient:
             or os.getenv("ZHIPU_API_KEY", "")
             or os.getenv("GLM_API_KEY", "")
             or os.getenv("BIGMODEL_API_KEY", "")
+            or bundled_key()
         )
     if not key:
         try:
@@ -1671,13 +1713,16 @@ if page == "我的":
         value=st.session_state.get("glm_key", ""),
         type="password",
         key="glm_key_input",
-        help="只保存在当前浏览器会话，不写入数据库。",
+        help="保存在本机，下次打开自动带上；不会写入数据库，也不会出现在导出文件里。",
     )
     if st.button("保存智谱 Key", key="save_glm_key"):
         st.session_state.glm_key = glm_input.strip()
         st.session_state.vision_key = glm_input.strip()
         if st.session_state.glm_key:
-            st.success("已保存，对话和读图都可以用了。")
+            if save_key_locally(st.session_state.glm_key):
+                st.success("已保存到本机，下次打开理理不用再填。")
+            else:
+                st.success("已保存，本次运行期间有效。")
         else:
             st.info("已清空。")
         st.rerun()

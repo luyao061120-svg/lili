@@ -16,3 +16,5 @@ dist/
 installer/output/
 docs/screenshots/probe_local.png
 data/attachments/
+secret.json
+key.json
