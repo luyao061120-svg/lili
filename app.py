@@ -1028,6 +1028,27 @@ if page == "今日":
     st.caption("想聊天或发截图，去底部的「对话」。")
 
     has_any = bool(tasks) or bool(events) or bool(moods_today) or bool(db.list_life_logs(day))
+
+    # 首次使用引导：全新账号还没有任何数据时，给一次上手说明，点过就不再出现
+    if (
+        not st.session_state.get("welcome_done")
+        and not has_any
+        and not db.list_chat(limit=1)
+    ):
+        with st.container(border=True):
+            st.markdown("#### 欢迎使用理理")
+            st.markdown("理清思路，安安心心。三步就能上手：")
+            st.markdown(
+                "**第 1 步 · 说一句**　去底部「对话」说今天要做的事，"
+                "比如「明天上午十点前交周报」；也可以点输入框右边的麦克风直接说。\n\n"
+                "**第 2 步 · 我替你整理**　自动拆成任务、生活流水和心情，排进下面的时间线，"
+                "你不用填表。\n\n"
+                "**第 3 步 · 随时回看**　「任务」看进度，「记录」看近一周的流水、情绪和花销。"
+            )
+            if st.button("开始使用", key="welcome_start", type="primary"):
+                st.session_state.welcome_done = True
+                st.rerun()
+
     left, right = st.columns([2, 1])
     with left:
         st.subheader(f"{selected_date} · 今日简报")
@@ -1036,14 +1057,6 @@ if page == "今日":
                 "今天还没有任何记录。去「对话」说一句今天要做的事或发生的事，"
                 "这里才会出现简报；我不会凭空替你编。"
             )
-            with st.container(border=True):
-                st.markdown(
-                    "**第一次用，可以这样说**\n\n"
-                    "1. 「明天上午十点前交周报」——记成任务，并排进时间线\n"
-                    "2. 「中午食堂花了 18 块」——记成一条生活流水\n"
-                    "3. 「今天有点累」——记下情绪，并给出回应\n\n"
-                    "也可以点输入框右边的麦克风说话，或者发一张截图让我读懂里面的事。"
-                )
         else:
             briefing = morning_briefing(
                 day, tasks, plan, moods_today, memories, commitments, name
