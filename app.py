@@ -29,7 +29,11 @@ from agent.safety import SAFETY_DISCLAIMER, check_safety
 from agent.scheduler import plan_day, timeline, window_from_memories
 from agent.vision import VisionClient
 
-st.set_page_config(page_title="理理", page_icon="static/icon-192.png", layout="wide")
+BASE_DIR = Path(__file__).resolve().parent
+ICON_FILE = BASE_DIR / "static" / "icon-192.png"
+ICON = str(ICON_FILE) if ICON_FILE.exists() else "🧠"
+
+st.set_page_config(page_title="理理", page_icon=ICON, layout="wide")
 
 st.markdown(
     """
@@ -825,7 +829,7 @@ if page == "对话":
         )
 
     for msg in history:
-        avatar = "🧑" if msg["role"] == "user" else "static/icon-192.png"
+        avatar = "🧑" if msg["role"] == "user" else ICON
         with st.chat_message(msg["role"], avatar=avatar):
             if msg.get("image"):
                 for raw_path in str(msg["image"]).split("|"):
@@ -937,7 +941,7 @@ if page == "对话":
                         ),
                         f"回复模型：{llm.model}",
                     ]
-                    with st.chat_message("assistant", avatar="static/icon-192.png"):
+                    with st.chat_message("assistant", avatar=ICON):
                         status = st.status("理理正在想…", expanded=True)
                         think_ph = status.empty()
                         think_ph.markdown("\n\n".join(trace))
