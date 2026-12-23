@@ -422,6 +422,18 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def update_diary(self, diary_id: int, content: str) -> None:
+        """修改某一天的日记正文。"""
+        self.conn.execute(
+            "UPDATE diaries SET content = ? WHERE id = ?", (content, diary_id)
+        )
+        self.conn.commit()
+
+    def delete_diary(self, diary_id: int) -> None:
+        """删除一篇日记。"""
+        self.conn.execute("DELETE FROM diaries WHERE id = ?", (diary_id,))
+        self.conn.commit()
+
     # ---------- 长期记忆 ----------
     def set_memory(self, key: str, value: str) -> None:
         self.conn.execute(
@@ -518,6 +530,18 @@ class Database:
             "SELECT * FROM commitments WHERE status = ? ORDER BY date ASC", (status,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def update_commitment_status(self, commitment_id: int, status: str) -> None:
+        """把一条长期承诺标记为完成或重新打开。"""
+        self.conn.execute(
+            "UPDATE commitments SET status = ? WHERE id = ?", (status, commitment_id)
+        )
+        self.conn.commit()
+
+    def delete_commitment(self, commitment_id: int) -> None:
+        """删除一条长期承诺。"""
+        self.conn.execute("DELETE FROM commitments WHERE id = ?", (commitment_id,))
+        self.conn.commit()
 
     # ---------- 统计 ----------
     def get_weekly_stats(self, days: int = 7) -> dict:

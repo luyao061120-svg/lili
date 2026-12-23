@@ -1602,10 +1602,47 @@ if page == "我的":
         for d in db.list_diaries(limit=7):
             st.markdown(f"**{d['date']}**")
             show_text(d["content"][:1200])
+            c1, c2, c3 = st.columns([1, 1, 2])
+            if c1.button("修改", key=f"edit_diary_{d['id']}"):
+                editing = st.session_state.get("diary_editing")
+                st.session_state.diary_editing = None if editing == d["id"] else d["id"]
+                st.rerun()
+            if c2.button("删除", key=f"del_diary_{d['id']}"):
+                db.delete_diary(d["id"])
+                st.rerun()
+            if st.session_state.get("diary_editing") == d["id"]:
+                new_text = st.text_area(
+                    "修改日记内容",
+                    value=d["content"],
+                    height=180,
+                    key=f"diary_text_{d['id']}",
+                )
+                if st.button("保存修改", key=f"save_diary_{d['id']}"):
+                    db.update_diary(d["id"], new_text)
+                    st.session_state.diary_editing = None
+                    st.success("已保存")
+                    st.rerun()
             st.divider()
 
-# ---------------- 周复盘 ----------------
 if page == "我的":
+    st.divider()
+    st.subheader("长期承诺")
+    commitments_open = db.list_commitments()
+    if not commitments_open:
+        st.caption(
+            "还没有长期承诺。可以在「对话」里说“这学期我要坚持早起”，我会记下来，"
+            "每天简报里提醒你。"
+        )
+    for c in commitments_open:
+        c1, c2, c3 = st.columns([4, 1, 1])
+        c1.write(f"· {c['text']}")
+        if c2.button("完成", key=f"done_commitment_{c['id']}"):
+            db.update_commitment_status(c["id"], "done")
+            st.rerun()
+        if c3.button("删除", key=f"del_commitment_{c['id']}"):
+            db.delete_commitment(c["id"])
+            st.rerun()
+
     st.subheader("周复盘")
     stats = db.get_weekly_stats(7)
     c1, c2, c3, c4 = st.columns(4)
