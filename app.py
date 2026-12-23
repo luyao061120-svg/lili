@@ -329,6 +329,20 @@ def split_thinking(stream):
         yield ("content" if state == "answer" else "reasoning", buf)
 
 
+VAGUE_TIME_WORDS = ("有空", "尽快", "过几天", "晚点", "这两天", "改天", "找时间", "抽空", "看情况")
+
+
+def is_vague_time(text: str) -> bool:
+    """时间表达模糊时先追问，避免把猜测写进日程。"""
+    if not any(w in text for w in VAGUE_TIME_WORDS):
+        return False
+    concrete = (
+        "点", "小时", "分钟", "今天", "明天", "后天",
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日",
+    )
+    return not any(k in text for k in concrete)
+
+
 def mood_line(emo) -> str:
     """每条回复末尾都带上这次识别到的心情。"""
     label = EMOTION_LABELS.get(emo.label, emo.label)
@@ -905,6 +919,21 @@ if page == "对话":
             else:
                 text = f"{text} {voice_text}".strip()
                 st.caption(f"🎤 语音转成文字：{voice_text}")
+        pending = st.session_state.get("pending_clarify", "")
+        if text and not pending and is_vague_time(text):
+            st.session_state.pending_clarify = text
+            db.add_chat("user", text, day)
+            ask = (
+                "这句话里的时间还不够具体，我先不动你的日程。"
+                "你希望 **几点前** 做完？大概需要多久？"
+                "比如回我“明天 18 点前，30 分钟”，我立刻排进去。"
+            )
+            db.add_chat("assistant", ask, day)
+            _time.sleep(0.2)
+            st.rerun()
+        if pending:
+            text = f"{pending}（补充时间：{text}）"
+            st.session_state.pending_clarify = ""
         if text or files:
             img_paths: list[str] = []
             extracted: list[str] = []
